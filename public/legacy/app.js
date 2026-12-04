@@ -10,6 +10,64 @@ var sb=window.supabase.createClient(CFG.url,CFG.key,{auth:{persistSession:true,a
 var app=document.getElementById('app');
 var toastEl=document.getElementById('toast');
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+/* A roll number that opens the student's details (name, father name, father phone). cid = any register of the section. */
+function rollBtn(cid,roll,cls){return '<button type="button" class="'+(cls||'roll')+' rollbtn" data-act="stuinfo" data-cid="'+esc(cid)+'" data-r="'+esc(roll)+'" title="Student details">'+esc(roll)+'</button>';}
+/* ---------- student details dialog: any college user can edit; saved on every register of the section ---------- */
+var stuDlg=null;
+function stuInfoOpen(cid,roll){
+  if(!stuDlg){stuDlg=document.createElement('dialog');stuDlg.className='studlg';document.body.appendChild(stuDlg);
+    stuDlg.addEventListener('click',function(e){if(e.target===stuDlg)stuDlg.close();});
+    stuDlg.addEventListener('submit',function(e){e.preventDefault();stuInfoSave();});
+    stuDlg.addEventListener('click',function(e){if(e.target.closest('[data-dlg="close"]'))stuDlg.close();});}
+  stuDlg.dataset.cid=cid;stuDlg.dataset.roll=roll;
+  stuDlg.innerHTML='<p class="muted">Loading roll '+esc(roll)+'…</p>';
+  if(!stuDlg.open)stuDlg.showModal();
+  sb.rpc('student_info',{p_class:cid,p_roll:String(roll)}).then(function(r){
+    if(stuDlg.dataset.cid!==cid||stuDlg.dataset.roll!==String(roll))return;
+    if(r.error){console.error(r.error);stuDlg.innerHTML=stuInfoErr(/student_info|PGRST202/.test((r.error.code||'')+' '+(r.error.message||''))?'Student details are not switched on yet. Ask the registrar to run student-info.sql.':'Could not load the details. Check your connection and try again.');return;}
+    if(!r.data){stuDlg.innerHTML=stuInfoErr('Roll '+roll+' was not found.');return;}
+    var d=r.data,sp=splitName(d.section||'');
+    stuDlg.innerHTML='<form class="stack" style="gap:10px"><div><p class="hint" style="margin:0">'+esc(sp.head)+(sp.sec?' · '+esc(sp.sec):'')+'</p><h2 style="margin:2px 0 0">Roll '+esc(d.roll)+'</h2></div>'+
+      '<label class="lbl">Student name<input class="field" name="name" dir="auto" maxlength="100" autocomplete="off" value="'+esc(d.name)+'"></label>'+
+      '<label class="lbl">Father name<input class="field" name="father" dir="auto" maxlength="100" autocomplete="off" value="'+esc(d.father_name)+'"></label>'+
+      '<label class="lbl">Father phone<input class="field mono" name="phone" type="tel" inputmode="tel" maxlength="20" autocomplete="off" placeholder="03001234567" value="'+esc(d.father_phone)+'"></label>'+
+      '<p class="hint" style="margin:0">Saved for this student in every subject of the section.'+(d.updated_by?' Last changed by '+esc(teacherLabel(d.updated_by))+(d.updated_at?' · '+esc(fmtShort(String(d.updated_at).slice(0,10))):'')+'.':'')+'</p>'+
+      '<p class="hint warn" data-dlg="msg" role="status" style="margin:0"></p>'+
+      '<div class="row"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-dlg="close">Cancel</button></div></form>';
+    var f=stuDlg.querySelector('[name="name"]');if(f)f.focus();
+  },function(e){console.error(e);stuDlg.innerHTML=stuInfoErr('Could not load the details. Check your connection and try again.');});
+}
+/* Father name for a report heading: fetched once per section + roll, then the page redraws.
+   Returns null while loading; {loaded,father} after. Quietly empty if student details are not switched on. */
+function fatherInfo(cid,roll){
+  var c=S.classes[cid];if(!c)return null;
+  var key=c.name+'|'+rkey(roll),fi=ui.fi||(ui.fi={});
+  if(fi[key])return fi[key].loaded?fi[key]:null;
+  fi[key]={loaded:false};
+  sb.rpc('student_info',{p_class:cid,p_roll:String(roll)}).then(function(r){
+    if(r.error){console.error(r.error);return;} /* stays not-loaded: no father line, no retry loop */
+    fi[key]={loaded:true,father:r.data&&r.data.father_name||''};
+    render();
+  },function(e){console.error(e);});
+  return null;
+}
+function stuInfoErr(msg){return '<div class="stack" style="gap:10px"><p class="warn" style="margin:0">'+esc(msg)+'</p><div class="row"><button class="btn" type="button" data-dlg="close">Close</button></div></div>';}
+function stuInfoSave(){
+  var fm=stuDlg.querySelector('form');if(!fm||fm.dataset.busy)return;
+  var cid=stuDlg.dataset.cid,roll=stuDlg.dataset.roll,msg=stuDlg.querySelector('[data-dlg="msg"]');
+  var name=fm.name.value.trim(),father=fm.father.value.trim(),phone=fm.phone.value.trim().replace(/\s+/g,' ');
+  if(phone&&!/^\+?[0-9][0-9 -]{6,18}$/.test(phone)){msg.textContent='Phone number should be digits only, for example 03001234567.';fm.phone.focus();return;}
+  fm.dataset.busy='1';msg.textContent='Saving…';
+  sb.rpc('update_student_info',{p_class:cid,p_roll:roll,p_name:name,p_father_name:father,p_father_phone:phone}).then(function(r){
+    delete fm.dataset.busy;
+    if(r.error){console.error(r.error);msg.textContent=r.error.message&&/phone|too long|college/i.test(r.error.message)?r.error.message:'Could not save. Check your connection and try again.';return;}
+    /* keep the name in step on every register of the section that is loaded here */
+    var c0=S.classes[cid],sec=c0&&c0.name,k=rkey(roll);
+    if(sec)(ui.fi||(ui.fi={}))[sec+'|'+k]={loaded:true,father:father};
+    Object.keys(S.classes).forEach(function(id){var c=S.classes[id];if(c.name!==sec)return;c.students.forEach(function(st){if(rkey(st.roll)===k)st.name=name;});});
+    stuDlg.close();toast('Saved the details of roll '+roll+'.');render();
+  },function(e){delete fm.dataset.busy;console.error(e);msg.textContent='Could not save. Check your connection and try again.';});
+}
 function pad(n){return String(n).padStart(2,'0');}
 function iso(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());}
 function todayISO(){return iso(new Date());}
@@ -195,7 +253,7 @@ function viewAttEntry(){
     '<p class="hint" id="aeSum">'+esc(aeSummary(c,E))+'</p>'+(e&&e.by?'<p class="hint">Last saved by '+esc(teacherLabel(e.by))+(e.at?' · '+esc(fmtShort(e.at.slice(0,10))):'')+'</p>':'')+'</section>';
   h+='<div class="tbl-wrap"><table><thead><tr><th>Student</th><th>Attended</th><th>%</th></tr></thead><tbody>'+c.students.map(function(st,i){
     var pc=aePct(E,st.id,thr);
-    return '<tr><td class="nm" dir="auto"><span class="roll">'+esc(st.roll)+'</span> '+esc(st.name)+'</td><td><input class="field mono" style="width:90px" type="number" inputmode="numeric" min="0" data-ae="'+esc(st.id)+'" data-i="'+i+'" value="'+esc(E.att[st.id])+'" aria-label="Lectures attended by '+esc(st.name||st.roll)+'"'+(ro?' disabled':'')+'></td><td class="mono" id="aep'+i+'"><b class="'+pc.cls+'">'+esc(pc.t)+'</b></td></tr>';
+    return '<tr><td class="nm" dir="auto">'+rollBtn(c.id,st.roll)+' '+esc(st.name)+'</td><td><input class="field mono" style="width:90px" type="number" inputmode="numeric" min="0" data-ae="'+esc(st.id)+'" data-i="'+i+'" value="'+esc(E.att[st.id])+'" aria-label="Lectures attended by '+esc(st.name||st.roll)+'"'+(ro?' disabled':'')+'></td><td class="mono" id="aep'+i+'"><b class="'+pc.cls+'">'+esc(pc.t)+'</b></td></tr>';
   }).join('')+'</tbody></table></div>';
   if(!ro)h+='<div class="row"><button class="btn primary" data-act="aesave">Save</button><button class="btn" data-act="aeback">Back</button></div>';
   return h+'</div>';
@@ -459,7 +517,7 @@ function viewExamEntry(){
     var cell=ro?(ab?'<b class="short">Absent</b>':'<span class="mono">'+(val===''?'–':esc(val))+'</span>'):
       '<span class="mkcell">'+(ab?'<span class="field mono abs" aria-hidden="true">Absent</span>':'<input class="field mono" style="width:90px" type="text" inputmode="decimal" autocomplete="off" data-ee="'+esc(st.id)+'" data-i="'+i+'" value="'+esc(val)+'" aria-label="Marks of '+who+'">')+
       '<button class="btn small'+(ab?' danger armed':'')+'" data-act="eeabs" data-sid="'+esc(st.id)+'" aria-pressed="'+ab+'" aria-label="'+(ab?'Undo absent for ':'Mark absent: ')+who+'">'+(ab?'Undo':'Absent')+'</button></span>';
-    return '<tr'+(ab?' class="ab"':'')+'><td class="mono">'+esc(st.roll)+'</td><td class="nm" dir="auto">'+esc(st.name)+'</td><td>'+cell+'</td><td class="mono" id="eep'+i+'"><b class="'+pc.cls+'">'+esc(pc.t)+'</b></td></tr>';
+    return '<tr'+(ab?' class="ab"':'')+'><td>'+rollBtn(c.id,st.roll,'mono')+'</td><td class="nm" dir="auto">'+esc(st.name)+'</td><td>'+cell+'</td><td class="mono" id="eep'+i+'"><b class="'+pc.cls+'">'+esc(pc.t)+'</b></td></tr>';
   }).join('')+'</tbody></table></div>';
   if(!ro)h+='<div class="row noprint"><button class="btn primary'+(E.confirm?' danger armed':'')+'" data-act="eesave">'+(mgr?'Save':E.confirm?'Tap again to submit: marks cannot be changed after':'Submit marks')+'</button>'+(E.confirm?'<button class="btn" data-act="eecancel">Not yet</button>':'<button class="btn" data-act="eeback">Back</button>')+'</div>';
   h+='<p class="printonly hint">Printed '+esc(fmtLong(todayISO()))+(e&&e.by?' · submitted by '+esc(teacherLabel(e.by)):'')+'</p>';
@@ -574,6 +632,32 @@ function avgOf(a){return a.length?a.reduce(function(x,y){return x+y;},0)/a.lengt
 function rankOf(list,v){if(v==null)return null;return 1+list.filter(function(x){return x!=null&&x>v+1e-9;}).length;}
 function pct1(v){return v==null?'–':(Math.round(v*10)/10)+'%';}
 function numCmp(a,b){return a.localeCompare(b,undefined,{numeric:true});}
+/* Grade bands as used by the Punjab boards (33% to pass). min = lowest % for the band; cls = chip colour. */
+var GRADES=[{min:80,g:'A+',label:'Outstanding',cls:'P'},{min:70,g:'A',label:'Excellent',cls:'P'},{min:60,g:'B',label:'Very good',cls:'P'},{min:50,g:'C',label:'Good',cls:'blue'},{min:40,g:'D',label:'Satisfactory',cls:'L'},{min:33,g:'E',label:'Needs improvement',cls:'L'},{min:0,g:'F',label:'Fail',cls:'A'}];
+function gradeOf(p){if(p==null)return null;for(var i=0;i<GRADES.length;i++)if(p>=GRADES[i].min-1e-9)return GRADES[i];return GRADES[GRADES.length-1];}
+function gradeChip(p,full){var g=gradeOf(p);return g?'<span class="chip '+g.cls+'">'+g.g+(full?' · '+g.label:'')+'</span>':'–';}
+/* Plain-language verdict and outlook for one student, from their marks and their section's. */
+function erVerdict(R,r,secRank){
+  var g=gradeOf(r.pct);if(!g)return '';
+  var n=R.overall.length,top=n?Math.max(1,Math.round(secRank/n*100)):null,diff=R.avg!=null?r.pct-R.avg:null;
+  var subs=R.subjects.map(function(s){var x=r.subj[s.key];return x?{name:s.name,pct:x.pct,ab:x.v==='A',avg:s.avg}:null;}).filter(Boolean);
+  var scored=subs.filter(function(x){return x.pct!=null;}).sort(function(a,b){return b.pct-a.pct;});
+  var fail=subs.filter(function(x){return x.ab||(x.pct!=null&&x.pct<33);});
+  var weak=scored.filter(function(x){return x.pct>=33&&x.avg!=null&&x.pct<x.avg;});
+  var pts=[];
+  pts.push('Ranks <b>'+secRank+' of '+n+'</b> in the section'+(top==null||n<2?'':top<=50?' (top '+top+'%)':' (bottom '+Math.max(1,Math.round((n-secRank+1)/n*100))+'%)')+(diff!=null?', '+(Math.abs(diff)<0.05?'level with':(Math.round(Math.abs(diff)*10)/10)+' points '+(diff>0?'above':'below'))+' the section average':'')+'.');
+  if(scored.length>1)pts.push('Strongest: <b>'+esc(scored[0].name)+'</b> ('+pct1(scored[0].pct)+'). Weakest: <b>'+esc(scored[scored.length-1].name)+'</b> ('+pct1(scored[scored.length-1].pct)+').');
+  if(fail.length)pts.push('<span class="short">Below the 33% pass mark in '+fail.map(function(x){return esc(x.name)+(x.ab?' (absent)':'');}).join(', ')+'.</span>');
+  else if(weak.length)pts.push('Below the section average in '+weak.map(function(x){return esc(x.name);}).join(', ')+'.');
+  /* Outlook: the overall % this result points to (rounded to 5%), and the marks needed for the next 5% step. */
+  var pred=Math.min(100,Math.round(r.pct/5)*5),nxt=pred+5,out;
+  out='If this level is kept up, about <b>'+pred+'%</b> is expected in the final exam.';
+  if(nxt<=100&&r.max){var need=Math.max(1,Math.ceil(nxt*r.max/100-r.got-1e-9));out+=' About <b>'+need+' more mark'+(need===1?'':'s')+'</b> overall would raise it to <b>'+nxt+'%</b>.';}
+  if(fail.length)out+=' <span class="short">At risk of failing '+(fail.length===1?'one subject':fail.length+' subjects')+'; passing '+(fail.length===1?'it':'each')+' should come first.</span>';
+  return '<div class="verdict"><div class="row" style="align-items:center;gap:8px"><span class="hint">Performance</span>'+gradeChip(r.pct,true)+'</div>'+
+    '<ul>'+pts.map(function(p){return '<li>'+p+'</li>';}).join('')+'</ul><p class="outlook"><b>Outlook:</b> '+out+'</p>'+
+    '<p class="hint" style="margin:0">Grades: A+ 80%+, A 70%+, B 60%+, C 50%+, D 40%+, E 33%+, below 33% fail. The expected % is rounded to the nearest 5% and is based on this one exam only.</p></div>';
+}
 /* One section's results. Absent counts as 0 in a student's overall %, but is left out of subject averages. */
 function secResults(head,sec,ex){
   var regs=regsOfR(head,sec).slice().sort(function(a,b){return (a.createdAt||0)-(b.createdAt||0)||(a.subject||'').localeCompare(b.subject||'');});
@@ -615,13 +699,13 @@ function erChart(R,C,r){
   var rows=R.subjects.map(function(s){var x=r.subj[s.key],cs=C.subj[s.key];return {name:s.name,me:x?x.pct:null,ab:x&&x.v==='A',sec:s.avg,cls:cs?cs.avg:null};});
   var pos=function(v){return Math.max(0,Math.min(100,v));};
   return '<section class="card"><h3>Compared with the section and the class</h3>'+
-    '<div class="erlegend" aria-hidden="true"><span><i class="m-me"></i>'+esc(r.name||'Roll '+r.roll)+'</span><span><i class="m-sec"></i>Section average</span><span><i class="m-cls"></i>Class average</span></div>'+
+    '<div class="erlegend" aria-hidden="true"><span><i class="m-me"></i>'+esc(r.name||'Roll '+r.roll)+'</span><span><i class="m-sec"></i>Section average</span><span><i class="m-cls"></i>Class average</span><span><i class="m-fail"></i>Below 33% (fail)</span></div>'+
     '<div class="erchart" role="img" aria-label="Marks in each subject compared with section and class averages. The table above has the same numbers.">'+rows.map(function(x){
-      return '<div class="er-row"><span class="er-name">'+esc(x.name)+'</span><span class="er-track">'+ER_GRID+
+      return '<div class="er-row"><span class="er-name">'+esc(x.name)+'</span><span class="er-track"><span class="er-fail" title="Below 33%: fail"></span>'+ER_GRID+
         (x.cls!=null?'<span class="m-cls" style="left:'+pos(x.cls)+'%" title="Class average: '+pct1(x.cls)+'"></span>':'')+
         (x.sec!=null?'<span class="m-sec" style="left:'+pos(x.sec)+'%" title="Section average: '+pct1(x.sec)+'"></span>':'')+
         (x.me!=null?'<span class="m-me" style="left:'+pos(x.me)+'%" title="'+esc(x.name)+': '+pct1(x.me)+'"></span>':'')+
-        '</span><span class="er-val mono">'+(x.ab?'Absent':pct1(x.me))+'</span></div>';
+        '</span><span class="er-val mono">'+(x.ab?'Absent '+gradeChip(0):x.me!=null?pct1(x.me)+' '+gradeChip(x.me):'–')+'</span></div>';
     }).join('')+'<div class="er-row er-axis"><span></span><span class="er-track">'+ER_STEPS.map(function(v){return '<span class="'+(v%10?'odd':'')+'" style="left:'+v+'%">'+v+'</span>';}).join('')+'</span><span class="er-val hint">%</span></div></div></section>';
 }
 function viewExamReport(){
@@ -632,15 +716,17 @@ function viewExamReport(){
   var exs=(S.exams||[]).slice().reverse();
   if(!exs.length)return h+'<section class="empty"><h2>No exams yet</h2><p class="muted">'+(isMgr()?'Add an exam in Exams, for example December Test. Its reports appear here once teachers enter marks.':'Reports appear here once the registrar adds an exam and teachers enter marks.')+'</p>'+(isMgr()?'<div class="row"><button class="btn primary" data-act="nav" data-v="exams">Go to Exams</button></div>':'')+'</section>';
   var ex=examById(ui.erEx)||exs[0];ui.erEx=ex.id;
-  h+='<section class="card noprint" style="margin-bottom:12px"><label class="lbl">Exam<select class="field" id="erEx">'+exs.map(function(x){return '<option value="'+esc(x.id)+'"'+(x.id===ex.id?' selected':'')+'>'+esc(x.name)+'</option>';}).join('')+'</select></label></section>';
   var E=ui.er||(ui.er={year:YEARS[0],q:'',roll:''});if(YEARS.indexOf(E.year)<0)E.year=YEARS[0];
   var rw=E.roll?rptWait(E.year,E.roll):'';
   var found=E.roll&&!rw?erFind(E.year,E.roll):null;
-  h+='<div class="stack"><section class="card noprint">'+
-    '<div class="lbl">Year<div class="seg" role="group" aria-label="Year">'+YEARS.map(function(y){return '<button type="button" data-act="eryear" data-v="'+y+'" aria-pressed="'+(E.year===y)+'">'+y+'</button>';}).join('')+'</div></div>'+
-    '<div class="row" style="align-items:flex-end;margin-top:10px"><label class="lbl" style="flex:1;min-width:160px">Roll number<input class="field mono" id="erQ" value="'+esc(E.q)+'" placeholder="e.g. 1200" autocomplete="off" inputmode="numeric"></label>'+
-    '<button class="btn primary" data-act="ergo">Show report</button></div>'+
-    (found?'<div class="row" style="margin-top:10px"><button class="btn" data-act="erstep" data-v="-1">‹ Previous roll</button><button class="btn" data-act="erstep" data-v="1">Next roll ›</button><button class="btn primary" data-act="erprint">🖨 Print report</button></div>':'')+
+  /* Exam and year are tabs (a dropdown only when there are many exams); roll number search beside them. */
+  h+='<div class="stack"><section class="card noprint erpick">'+
+    '<div class="erpick-f"><span class="lbl-t" id="erExL">Exam</span>'+(exs.length<=5?
+      '<div class="tabs" role="group" aria-labelledby="erExL">'+exs.map(function(x){return '<button type="button" data-act="erex" data-v="'+esc(x.id)+'" aria-pressed="'+(x.id===ex.id)+'">'+esc(x.name)+'</button>';}).join('')+'</div>':
+      '<select class="field" id="erEx" aria-labelledby="erExL">'+exs.map(function(x){return '<option value="'+esc(x.id)+'"'+(x.id===ex.id?' selected':'')+'>'+esc(x.name)+'</option>';}).join('')+'</select>')+'</div>'+
+    '<div class="erpick-f"><span class="lbl-t" id="erYrL">Year</span><div class="tabs" role="group" aria-labelledby="erYrL">'+YEARS.map(function(y){return '<button type="button" data-act="eryear" data-v="'+y+'" aria-pressed="'+(E.year===y)+'">'+y+'</button>';}).join('')+'</div></div>'+
+    '<div class="erpick-f"><label class="lbl-t" for="erQ">Roll number</label><div class="erpick-q"><input class="field mono" id="erQ" value="'+esc(E.q)+'" placeholder="e.g. 401" autocomplete="off" inputmode="numeric">'+
+    '<button class="btn primary" data-act="ergo">Show report</button></div></div>'+
     '</section>';
   if(!E.roll)return h+'<section class="empty"><p class="muted">Choose the year and type a roll number to see that student&#39;s '+esc(ex.name)+' report.</p></section></div>';
   if(rw)return h+rw+'</div>';
@@ -649,19 +735,23 @@ function viewExamReport(){
   if(found.others.length)h+='<p class="hint warn" role="status">Roll '+esc(E.roll)+' is also in '+esc(found.others.map(secLabel).join(', '))+'. Showing '+esc(secLabel(E.head+(E.sec?' · '+E.sec:'')))+'. Fix this under Classes → Students in more than one section.</p>';
   var R=secResults(E.head,E.sec,ex),C=classResults(E.head,ex);
   var r=R.rolls[rkey(E.roll)],secRank=rankOf(R.overall,r.pct),clsRank=rankOf(C.overall,r.pct),entered=R.subjects.some(function(s){return s.e;});
-  h+='<section class="card report"><p class="hint" style="margin:0">'+esc(ex.name)+' · result</p><h2 style="margin:4px 0 2px">'+esc(r.name||'Roll '+r.roll)+'</h2>'+
-    '<p class="hint" style="margin:0 0 12px">Roll '+esc(r.roll)+' · '+esc(E.head)+(E.sec?' · '+esc(E.sec):'')+' · <b>'+esc(r.shift)+'</b></p>';
+  var fcid=R.subjects[0]?R.subjects[0].c.id:null,fi=fcid?fatherInfo(fcid,r.roll):null;
+  h+='<section class="card report"><div class="er-head"><div class="er-id"><p class="er-eyebrow">'+esc(ex.name)+' · result</p><h2 dir="auto">'+esc(r.name||'Roll '+r.roll)+'</h2>'+
+    (fi&&fi.father?'<p class="er-father" dir="auto"><span class="hint">Father name</span> <b>'+esc(fi.father)+'</b></p>':fi&&fi.loaded&&fcid?'<p class="hint noprint" style="margin:0">Father name not added yet. Click the roll number to add it.</p>':'')+
+    '<div class="er-meta"><span class="chip">Roll '+(fcid?rollBtn(fcid,r.roll,'mono'):esc(r.roll))+'</span><span class="chip">'+esc(E.head)+'</span>'+(E.sec?'<span class="chip blue">'+esc(E.sec)+'</span>':'')+'<span class="chip">'+esc(r.shift)+'</span></div></div>'+
+    '<div class="er-actions noprint"><button class="btn small" data-act="erstep" data-v="-1">‹ Previous roll</button><button class="btn small" data-act="erstep" data-v="1">Next roll ›</button><button class="btn small primary" data-act="erprint">🖨 Print</button></div></div>';
   if(!entered)return h+'<p class="muted">No marks are entered for '+esc(E.sec||E.head)+' in '+esc(ex.name)+' yet.</p></section></div>';
   h+='<div class="tally tiles"><div><b>'+pct1(r.pct)+'</b><small>'+(r.max?(Math.round(r.got*100)/100)+' of '+r.max+' marks':'Overall')+'</small></div>'+
     '<div><b>'+(secRank?secRank+'<span class="of">/'+R.overall.length+'</span>':'–')+'</b><small>Position in section</small></div>'+
     '<div><b>'+(clsRank?clsRank+'<span class="of">/'+C.overall.length+'</span>':'–')+'</b><small>Position in class</small></div>'+
     '<div><b>'+pct1(R.avg)+'</b><small>Section average</small></div></div>';
-  h+='<div class="tbl-wrap" style="margin-top:12px"><table><thead><tr><th>Subject</th><th>Marks</th><th>%</th><th>Section avg</th><th>Section highest</th><th>Position in section</th><th>Class avg</th></tr></thead><tbody>'+R.subjects.map(function(s){
+  if(r.pct!=null)h+=erVerdict(R,r,secRank);
+  h+='<div class="tbl-wrap" style="margin-top:12px"><table><thead><tr><th>Subject</th><th>Marks</th><th>%</th><th>Grade</th><th>Section avg</th><th>Section highest</th><th>Position in section</th><th>Class avg</th></tr></thead><tbody>'+R.subjects.map(function(s){
     var x=r.subj[s.key],cs=C.subj[s.key];
     var mk=!s.e?'<span class="muted">Not entered</span>':!x?'–':x.v==='A'?'<b class="short">Absent</b>':esc(String(x.v))+' / '+x.total;
     var below=x&&x.pct!=null&&s.avg!=null&&x.pct<s.avg;
-    return '<tr><td>'+esc(s.name)+'</td><td class="mono">'+mk+'</td><td class="mono">'+(x&&x.pct!=null?'<b'+(below?' class="short"':'')+'>'+pct1(x.pct)+'</b>':'–')+'</td><td class="mono">'+pct1(s.avg)+'</td><td class="mono">'+pct1(s.top)+'</td><td class="mono">'+(x&&x.pct!=null?rankOf(s.pcts,x.pct)+' / '+s.pcts.length:'–')+'</td><td class="mono">'+pct1(cs?cs.avg:null)+'</td></tr>';
-  }).join('')+'<tr class="total"><td><b>Overall</b></td><td class="mono"><b>'+(r.max?(Math.round(r.got*100)/100)+' / '+r.max:'–')+'</b></td><td class="mono"><b>'+pct1(r.pct)+'</b></td><td class="mono">'+pct1(R.avg)+'</td><td class="mono">'+pct1(R.overall.length?Math.max.apply(null,R.overall):null)+'</td><td class="mono">'+(secRank?secRank+' / '+R.overall.length:'–')+'</td><td class="mono">'+pct1(C.avg)+'</td></tr></tbody></table></div>'+
+    return '<tr><td>'+esc(s.name)+'</td><td class="mono">'+mk+'</td><td class="mono">'+(x&&x.pct!=null?'<b'+(below?' class="short"':'')+'>'+pct1(x.pct)+'</b>':'–')+'</td><td>'+(x&&x.v==='A'?gradeChip(0):x&&x.pct!=null?gradeChip(x.pct):'–')+'</td><td class="mono">'+pct1(s.avg)+'</td><td class="mono">'+pct1(s.top)+'</td><td class="mono">'+(x&&x.pct!=null?rankOf(s.pcts,x.pct)+' / '+s.pcts.length:'–')+'</td><td class="mono">'+pct1(cs?cs.avg:null)+'</td></tr>';
+  }).join('')+'<tr class="total"><td><b>Overall</b></td><td class="mono"><b>'+(r.max?(Math.round(r.got*100)/100)+' / '+r.max:'–')+'</b></td><td class="mono"><b>'+pct1(r.pct)+'</b></td><td>'+gradeChip(r.pct)+'</td><td class="mono">'+pct1(R.avg)+'</td><td class="mono">'+pct1(R.overall.length?Math.max.apply(null,R.overall):null)+'</td><td class="mono">'+(secRank?secRank+' / '+R.overall.length:'–')+'</td><td class="mono">'+pct1(C.avg)+'</td></tr></tbody></table></div>'+
     '<p class="hint">A subject % in red is below the section average. An absent subject counts as 0 in the overall %.</p></section>';
   h+=erChart(R,C,r);
   /* every section of this class, side by side */
@@ -790,7 +880,7 @@ function regMonthsView(c){
     var P=0,H=0;
     var cells=months.map(function(m){var e=mtOf(c.id,m),v=e&&e.att[st.id];if(v==null)return '<td class="mono">–</td>';P+=+v;H+=e.delivered;return '<td class="mono">'+v+'/'+e.delivered+'</td>';}).join('');
     var pc=H?P/H*100:null;
-    return '<tr><td class="nm" dir="auto"><span class="roll">'+esc(st.roll)+'</span> '+esc(st.name)+'</td>'+cells+'<td class="mono"><b class="'+(pc!=null&&pc<thr?'short':'')+'">'+pctText(pc)+'</b></td></tr>';
+    return '<tr><td class="nm" dir="auto">'+rollBtn(c.id,st.roll)+' '+esc(st.name)+'</td>'+cells+'<td class="mono"><b class="'+(pc!=null&&pc<thr?'short':'')+'">'+pctText(pc)+'</b></td></tr>';
   }).join('')+'</tbody></table></div>';
   return h+'</div>';
 }
@@ -920,7 +1010,7 @@ async function loadAll(){
   (res[10]||[]).forEach(function(r){(em[r.class_id]||(em[r.class_id]={}))[r.exam_id]={total:r.total||100,marks:r.marks||{},by:r.updated_by||'',at:r.updated_at||''};});
   var next={classes:{},att:{},by:{},closed:{}};
   ui.noSettings=(res[8]===null);
-  (res[8]||[]).forEach(function(r){if(r.key==='attendance_hidden')next.attHidden=r.value===true;});
+  (res[8]||[]).forEach(function(r){if(r.key==='attendance_hidden')next.attHidden=r.value===true;if(r.key==='demo_mode')next.demo=r.value===true;});
   ui.noMonthly=(res[6]===null||res[7]===null);next.months={};next.mt={};
   (res[6]||[]).forEach(function(r){next.months[r.month]=!!r.open;});
   (res[7]||[]).forEach(function(r){(next.mt[r.class_id]||(next.mt[r.class_id]={}))[r.month]={delivered:r.delivered||0,att:r.attended||{},by:r.updated_by||'',at:r.updated_at||''};});
@@ -971,11 +1061,13 @@ function handleSession(session){
   if(ui.userId===session.user.id&&ui.auth==='in')return;
   ui.userId=session.user.id;ui.email=email;ui.auth='in';ui.authError='';
   ui.admin=null;
+  if(!ui.pendingRoute){var rv=routeFromUrl();if(rv&&rv!=='home')ui.pendingRoute=rv;}
   setTimeout(startLoad,0);
   setTimeout(checkAdmin,0);
 }
 function signIn(){
   ui.authError='';
+  try{var rv=routeFromUrl();if(rv&&rv!=='home')sessionStorage.setItem('hz-route',rv);}catch(e){}
   sb.auth.signInWithOAuth({provider:'google',options:{redirectTo:location.origin+location.pathname,queryParams:{hd:DOMAIN,prompt:'select_account'}}})
     .then(function(r){if(r&&r.error){ui.authError='Could not start Google sign-in. Try again.';render();}});
 }
@@ -1311,7 +1403,7 @@ function navSection(){
 }
 function viewNav(){
   var cur=navSection(),role=ui.admin?(ui.admin.super?'Super admin':ui.admin.manager?'Manager':'Admin'):'Teacher';
-  return '<nav class="nav" aria-label="Main menu"><div class="brand">GCS Register</div>'+navItems().map(function(n){
+  return '<nav class="nav" aria-label="Main menu"><div class="brand">GCS Register'+(S.demo?' <span class="demo-badge" title="Demo mode is on: test marks are shown">DEMO</span>':'')+'</div>'+navItems().map(function(n){
     return '<button data-act="nav" data-v="'+n.v+'"'+(cur===n.v?' aria-current="page"':'')+'><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICONS[n.icon||n.v]+'</svg><span>'+esc(n.label)+'</span>'+(n.badge?'<span class="badge" aria-label="'+n.badge+' new">'+n.badge+'</span>':'')+'</button>';
   }).join('')+'<div class="who"><b>'+esc(role)+'</b><br>'+esc(ui.email)+'<br><button class="linkbtn" data-act="signout">Sign out</button></div></nav>';
 }
@@ -2534,7 +2626,7 @@ function viewMark(c){
   }
   h+='<ul class="list">'+c.students.map(function(s){
     var v=m[s.id];
-    return '<li class="srow"><span class="roll">'+esc(s.roll)+'</span><span class="sname" dir="auto">'+esc(s.name)+'</span>'+
+    return '<li class="srow">'+rollBtn(c.id,s.roll)+'<span class="sname" dir="auto">'+esc(s.name)+'</span>'+
     (mode==='tap'?'<span class="stbtns" role="group" aria-label="Status for '+esc(s.name||s.roll)+'">'+['P','A'].map(function(x){return '<button class="st '+x+(v===x?' on':'')+'" data-act="mark" data-sid="'+esc(s.id)+'" data-v="'+x+'" aria-pressed="'+(v===x)+'" aria-label="'+NAMES[x]+'">'+x+'</button>';}).join('')+'</span>'
       :'<span class="chip '+(v||'')+'">'+(v?NAMES[v]:'—')+'</span>')+'</li>';
   }).join('')+'</ul></div>';
@@ -2556,7 +2648,7 @@ function viewReport(c){
   h+='<div class="tbl-wrap"><table><thead><tr><th>Student</th><th>P</th><th>A</th><th>Attendance</th></tr></thead><tbody>'+
   (shown.length?shown.map(function(r){
     var low=r.t.pct!=null&&r.t.pct<c.threshold;
-    return '<tr><td class="nm" dir="auto"><span class="roll">'+esc(r.s.roll)+'</span> '+esc(r.s.name)+'</td><td class="mono">'+r.t.P+'</td><td class="mono">'+r.t.A+'</td><td><span class="pct"><b class="'+(low?'short':'')+'">'+(r.t.pct==null?'–':Math.round(r.t.pct)+'%')+'</b><span class="bar"><i style="flex:'+(r.t.pct||0)+';background:'+(low?'var(--af)':'var(--pf)')+'"></i><i style="flex:'+(100-(r.t.pct||0))+'"></i></span></span></td></tr>';
+    return '<tr><td class="nm" dir="auto">'+rollBtn(c.id,r.s.roll)+' '+esc(r.s.name)+'</td><td class="mono">'+r.t.P+'</td><td class="mono">'+r.t.A+'</td><td><span class="pct"><b class="'+(low?'short':'')+'">'+(r.t.pct==null?'–':Math.round(r.t.pct)+'%')+'</b><span class="bar"><i style="flex:'+(r.t.pct||0)+';background:'+(low?'var(--af)':'var(--pf)')+'"></i><i style="flex:'+(100-(r.t.pct||0))+'"></i></span></span></td></tr>';
   }).join(''):'<tr><td colspan="5" class="muted">Nobody is below the limit.</td></tr>')+'</tbody></table></div>';
   var last=dates.slice(-20),a=S.att[c.id]||{};
   h+='<div><h3 style="margin-bottom:8px">Register</h3><div class="tbl-wrap"><table><thead><tr><th>Student</th>'+last.map(function(d){var dt=parseISO(d);return '<th title="'+esc(fmtShort(d))+'">'+dt.getDate()+'<br>'+dt.toLocaleDateString('en-GB',{weekday:'short'}).slice(0,2)+'</th>';}).join('')+'</tr></thead><tbody>'+
@@ -2690,12 +2782,13 @@ async function endAssignment(c,aid){
 /* ---------- admin (read-only reports across all teachers) ---------- */
 async function checkAdmin(){
   try{
-    var a=await sb.rpc('is_admin');if(a.error||!a.data){ui.admin=null;render();return;}
+    var a=await sb.rpc('is_admin');if(a.error||!a.data){ui.admin=null;render();applyPendingRoute();return;}
     var b=await sb.rpc('is_super');
     var m=await sb.rpc('is_manager');
     var sup=!!(b&&b.data);
     ui.admin={super:sup,manager:sup||!!(m&&!m.error&&m.data)};render();if(ui.tp.list===null)loadTeachers();
-  }catch(e){ui.admin=null;}
+    applyPendingRoute();
+  }catch(e){ui.admin=null;applyPendingRoute();}
 }
 function tOf(r){return r.teacher||'Unassigned';}
 function admPct(r){var h=r.p+r.a+r.l;return h?(r.p+(r.leave_as_present?r.l:0))/h*100:null;}
@@ -2840,13 +2933,36 @@ async function loadAdmins(){
 }
 function viewManage(){
   var A=ui.adm,h=topbar('Admins','Who can manage classes and view reports',false);
-  h+='<div class="stack"><section class="card"><h3>Add an admin</h3><label class="lbl">Role<select class="field" id="admRole"><option value="manager"'+(A.newRole!=='admin'?' selected':'')+'>Manager: adds classes, assigns teachers, edits any attendance</option><option value="admin"'+(A.newRole==='admin'?' selected':'')+'>Admin: views all reports only</option></select></label><label class="lbl">College email<input class="field" id="admEmail" type="email" inputmode="email" autocapitalize="off" placeholder="name@'+esc(DOMAIN)+'" value="'+esc(A.newEmail)+'"></label>'+(A.msg?'<p class="hint warn" role="alert">'+esc(A.msg)+'</p>':'')+'<div class="row"><button class="btn primary" data-act="admadd">Add admin</button></div></section>';
+  h+='<div class="stack">'+demoCard();
+  h+='<section class="card"><h3>Add an admin</h3><label class="lbl">Role<select class="field" id="admRole"><option value="manager"'+(A.newRole!=='admin'?' selected':'')+'>Manager: adds classes, assigns teachers, edits any attendance</option><option value="admin"'+(A.newRole==='admin'?' selected':'')+'>Admin: views all reports only</option></select></label><label class="lbl">College email<input class="field" id="admEmail" type="email" inputmode="email" autocapitalize="off" placeholder="name@'+esc(DOMAIN)+'" value="'+esc(A.newEmail)+'"></label>'+(A.msg?'<p class="hint warn" role="alert">'+esc(A.msg)+'</p>':'')+'<div class="row"><button class="btn primary" data-act="admadd">Add admin</button></div></section>';
   h+='<section><h3 style="margin-bottom:8px">Current admins</h3>'+(A.list?'<ul class="list">'+A.list.map(function(a){
     return '<li class="srow-edit" style="grid-template-columns:minmax(0,1fr) auto"><span style="overflow-wrap:anywhere">'+esc(a.email)+(a.role==='super'?' <span class="chip">Super admin</span>':' <span class="chip">'+(a.role==='manager'?'Manager':'Admin')+'</span>')+'</span>'+(a.role==='super'?'':'<button class="btn small danger" data-act="admremove" data-email="'+esc(a.email)+'">Remove</button>')+'</li>';
   }).join('')+'</ul>':'<p class="muted">Loading…</p>')+'</section></div>';
   return h;
 }
 
+/* Demo mode (super admin): shows or stores away the test marks saved as dummy-test. */
+function demoCard(){
+  if(!ui.admin||!ui.admin.super)return '';
+  var on=!!S.demo,busy=!!ui.demoBusy;
+  return '<section class="card demo-card"><div class="row" style="justify-content:space-between;align-items:center;gap:16px">'+
+    '<div style="flex:1;min-width:220px"><h3 style="margin:0 0 4px">Demo data</h3><p class="hint" style="margin:0">'+(on?
+      '<b>On.</b> Test exam marks are shown in marks pages and reports for everyone, and a DEMO badge appears next to the app name.':
+      '<b>Off.</b> Test exam marks are stored away. Everyone sees real marks only.')+'</p>'+
+    (ui.demoMsg?'<p class="hint warn" role="status" style="margin:6px 0 0">'+esc(ui.demoMsg)+'</p>':'')+'</div>'+
+    '<button type="button" class="switch" role="switch" aria-checked="'+on+'" aria-label="Demo data" data-act="demotoggle"'+(busy?' disabled':'')+'><span class="switch-knob"></span><span class="switch-txt">'+(busy?'…':on?'On':'Off')+'</span></button>'+
+    '</div></section>';
+}
+function setDemo(on){
+  if(ui.demoBusy)return;ui.demoBusy=true;ui.demoMsg='';render();
+  sb.rpc('set_demo_mode',{p_on:on}).then(function(r){
+    ui.demoBusy=false;
+    if(r.error){console.error(r.error);ui.demoMsg=/set_demo_mode|PGRST202/.test((r.error.code||'')+' '+(r.error.message||''))?'Demo mode is not set up yet. Run demo-mode.sql in Supabase first.':(r.error.message||'Could not switch demo mode. Try again.');render();return;}
+    var n=r.data&&r.data.rows||0;
+    toast(on?'Demo data is on. '+n+' test mark sheet'+(n===1?'':'s')+' restored.':'Demo data is off. '+n+' test mark sheet'+(n===1?'':'s')+' stored away.');
+    startLoad();
+  },function(e){console.error(e);ui.demoBusy=false;ui.demoMsg='Could not switch demo mode. Check your connection.';render();});
+}
 function body(){
   if(ui.auth==='loading')return '<main class="signin"><p class="muted">Opening…</p></main>';
   if(ui.auth==='out')return viewSignIn();
@@ -2957,7 +3073,54 @@ function render(){
   ui.lastKey=key;
   if(fid){var el=document.getElementById(fid);if(el){try{el.focus({preventScroll:true});if(ss!=null)el.setSelectionRange(ss,se);}catch(e){}}}
   if(ui.auth==='in'&&ui.view==='class'&&ui.tab==='mark'&&ui.mode==='paste')updateQuickPreview();
+  syncUrl(false);
 }
+
+/* ---------- URLs: every menu item has its own address, e.g. /#/exams. Pages opened from a menu
+   item (a class, an exam) keep that item's address. Back/forward move between menu items. ---------- */
+var ROUTES={home:'',att:'attendance',exams:'exams',notifs:'notifications',exreport:'exam-report',attreport:'attendance-report',
+  classes:'classes',sections:'sections',teachers:'teachers',assign:'assign',admin:'reports',manage:'admins'};
+function routeFromUrl(){
+  var h=location.hash;if(!/^#\//.test(h))return null; /* leave sign-in hashes (#access_token=…) alone */
+  var slug=h.slice(2).replace(/\/+$/,'').toLowerCase();
+  for(var k in ROUTES)if(ROUTES[k]===slug)return k;
+  return 'home';
+}
+function urlFor(v){return location.pathname+location.search+(ROUTES[v]?'#/'+ROUTES[v]:'');}
+function syncUrl(push){
+  if(ui.auth!=='in'||ui.pendingRoute)return;
+  var v=navSection();if(!(v in ROUTES))return;
+  var want=urlFor(v),now=location.pathname+location.search+location.hash;
+  if(/access_token=|error_description=/.test(location.hash))return;
+  if(want===now)return;
+  try{history[push?'pushState':'replaceState']({v:v},'',want);}catch(e){}
+}
+function goNav(nv,push){
+  if(!(nv in ROUTES))nv='home';
+  if(!navItems().some(function(n){return n.v===nv;}))nv='home'; /* not on this user's menu */
+  ui.confirm=null;ui.ce=null;ui.cdel='';ui.as=null;ui.ns=null;ui.ta=null;ui.cid=null;ui.admC=null;
+  if(nv==='home'||nv==='classes'||nv==='teachers')ui.lastTop=nv;
+  if(nv==='notifs')openNotifs();
+  ui.view=nv;window.scrollTo(0,0);
+  if(push)syncUrl(true);
+  render();
+  if(nv==='manage'){ui.adm.msg='';loadAdmins();}
+  if(nv==='teachers'){ui.tp.list=null;ui.asg.msg='';loadTeachers();}
+}
+/* The address asked for at start-up is opened once we know whether the user is an admin (some items are admin-only). */
+function applyPendingRoute(){
+  var v=ui.pendingRoute;if(!v||ui.auth!=='in')return;
+  ui.pendingRoute=null;goNav(v,false);
+}
+window.addEventListener('popstate',function(){
+  if(ui.auth!=='in')return;
+  var v=routeFromUrl();if(v==null)v='home';
+  if(v!==navSection()||ui.view!==v)goNav(v,false);
+});
+window.addEventListener('hashchange',function(){
+  if(ui.auth!=='in')return;
+  var v=routeFromUrl();if(v!=null&&v!==navSection())goNav(v,false);
+});
 
 /* ---------- events ---------- */
 function snapshotDay(c){return JSON.stringify(dayOf(c.id,ui.date));}
@@ -2967,6 +3130,7 @@ document.addEventListener('click',async function(e){
   var t=e.target.closest('[data-act]');if(!t)return;
   var act=t.getAttribute('data-act'),c=ui.cid?cls():null;
   switch(act){
+    case 'stuinfo':stuInfoOpen(t.getAttribute('data-cid'),t.getAttribute('data-r'));break;
     case 'signin':signIn();break;
     case 'applytotals':if(c&&isMgr())applyTotals(c);break;
     case 'canceltotals':ui.imp=null;render();break;
@@ -2992,14 +3156,7 @@ document.addEventListener('click',async function(e){
     case 'signout':signOut();break;
     case 'reload':startLoad();break;
     case 'home':ui.view=ui.lastTop||'home';ui.confirm=null;render();break;
-    case 'nav':{var nv=t.getAttribute('data-v');ui.confirm=null;ui.ce=null;ui.cdel='';ui.as=null;ui.ns=null;ui.ta=null;ui.cid=null;ui.admC=null;
-      if(nv==='home'||nv==='classes'||nv==='teachers')ui.lastTop=nv;
-      if(nv==='notifs')openNotifs();
-      ui.view=nv;window.scrollTo(0,0);render();
-
-      if(nv==='manage'){ui.adm.msg='';loadAdmins();}
-      if(nv==='teachers'){ui.tp.list=null;ui.asg.msg='';loadTeachers();}
-      break;}
+    case 'nav':goNav(t.getAttribute('data-v'),true);break;
     case 'tog':{var tk=t.getAttribute('data-k'),cur=t.getAttribute('aria-expanded')==='true';(ui.open||(ui.open={}))[tk]=!cur;render();break;}
     case 'togall':{var tv=t.getAttribute('data-v')==='1';ui.open=ui.open||{};document.querySelectorAll('[data-act=tog]').forEach(function(b){ui.open[b.getAttribute('data-k')]=tv;});
       activeClasses().forEach(function(cc){var sp=splitName(cc.name);ui.open['h|'+sp.head]=tv;ui.open['s|'+sp.head+'|'+sp.sec]=tv;});
@@ -3114,6 +3271,8 @@ document.addEventListener('click',async function(e){
     case 'argo':arGo();break;
     case 'arstep':arStep(+t.getAttribute('data-v'));break;
     case 'aryear':if(ui.ar){ui.ar.year=t.getAttribute('data-v');if(ui.ar.roll)ui.ar.roll=String(ui.ar.q||'').trim();ui.ar.m='all';render();}break;
+    case 'demotoggle':if(ui.admin&&ui.admin.super)setDemo(!S.demo);break;
+    case 'erex':ui.erEx=t.getAttribute('data-v');render();break;
     case 'eryear':if(ui.er){ui.er.year=t.getAttribute('data-v');if(ui.er.roll)ui.er.roll=String(ui.er.q||'').trim();render();}break;
     case 'erprint':window.print();break;
     case 'eeopen':startExamEntry(t.getAttribute('data-cid'),ui.ex);break;
@@ -3511,6 +3670,10 @@ window.addEventListener('pagehide',flushDays);
   var qp=new URLSearchParams(location.search+'&'+location.hash.replace(/^#/,''));
   var err=qp.get('error_description');
   if(err)ui.authError=friendlyAuthError(err.replace(/\+/g,' '));
+  /* the menu item in the address (or the one saved before Google sign-in) opens after sign-in */
+  var rv=routeFromUrl();
+  try{if(rv==null)rv=sessionStorage.getItem('hz-route');sessionStorage.removeItem('hz-route');}catch(e){}
+  if(rv&&rv in ROUTES)ui.pendingRoute=rv;
   render();
   sb.auth.onAuthStateChange(function(ev,session){handleSession(session);});
   sb.auth.getSession().then(function(r){handleSession(r&&r.data?r.data.session:null);},function(){handleSession(null);});

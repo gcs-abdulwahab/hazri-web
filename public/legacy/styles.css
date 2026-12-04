@@ -367,3 +367,59 @@ html.printfit .er-row{grid-template-columns:120px minmax(0,1fr) 56px}
 .chip.blue{background:var(--accent-tint);color:var(--accent)}
 .sec-header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
 
+/* Exam report: grade verdict and outlook */
+.verdict{margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.verdict ul{margin:8px 0;padding-left:18px}
+.verdict li{margin:2px 0}
+.verdict .outlook{margin:0 0 6px}
+@media print{.verdict{break-inside:avoid}}
+/* Exam chart: fail zone (0–33%) and grade chip beside each %. Rows widen so "67% B" fits. */
+.er-fail{position:absolute;top:0;bottom:0;left:0;width:33%;background:var(--at);opacity:.55}
+.erlegend i.m-fail{display:inline-block;width:14px;height:10px;background:var(--at);border-radius:2px;vertical-align:middle;margin-right:4px}
+.er-row{grid-template-columns:140px minmax(0,1fr) 96px}
+.er-val .chip{margin-left:4px;padding:1px 6px}
+@media (max-width:700px){.er-row{grid-template-columns:96px minmax(0,1fr) 84px}}
+html.printfit .er-row{grid-template-columns:120px minmax(0,1fr) 88px}
+/* Clickable roll number → student details dialog */
+.rollbtn{background:none;border:0;padding:2px 4px;margin:-2px -4px;border-radius:6px;text-align:left;text-decoration:underline dotted;text-underline-offset:3px;color:inherit;font:inherit}
+.rollbtn.roll{font:500 13px var(--font-mono);color:var(--muted)}
+.rollbtn:hover{background:var(--accent-tint);color:var(--accent)}
+.studlg{border:1px solid var(--line);border-radius:14px;padding:16px;width:min(420px,calc(100vw - 32px));background:var(--surface);color:var(--ink)}
+.studlg::backdrop{background:rgba(10,15,25,.45)}
+@media print{.rollbtn{text-decoration:none}}
+/* Tabs / segmented controls: the selected option is filled with the accent colour so it is obvious. */
+.seg button{transition:background .12s,color .12s}
+.seg button:hover:not([aria-pressed="true"]){color:var(--ink);background:color-mix(in srgb,var(--surface) 60%,transparent)}
+.seg button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);box-shadow:0 1px 3px rgba(15,23,40,.22)}
+.tabs{display:inline-flex;flex-wrap:wrap;gap:4px;padding:4px;border-radius:12px;background:var(--surface2);max-width:100%}
+.tabs button{min-height:38px;padding:0 16px;border:0;border-radius:9px;background:transparent;color:var(--muted);font-weight:600;white-space:nowrap;transition:background .12s,color .12s}
+.tabs button:hover:not([aria-pressed="true"]){color:var(--ink);background:color-mix(in srgb,var(--surface) 60%,transparent)}
+.tabs button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);box-shadow:0 1px 3px rgba(15,23,40,.22)}
+/* Exam report: one picker card, then a clear student heading */
+.erpick{grid-template-columns:auto auto minmax(240px,1fr);align-items:end;gap:14px 28px}
+@media (max-width:1000px){.erpick{grid-template-columns:1fr}}
+.erpick-f{display:grid;gap:6px;min-width:0}
+.lbl-t{font-size:13px;font-weight:600}
+.erpick-q{display:flex;gap:8px}
+.erpick-q .field{flex:1;min-width:0}
+.er-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px 20px;padding-bottom:14px;border-bottom:1px solid var(--line)}
+.er-id{display:grid;gap:4px;min-width:0}
+.er-eyebrow{margin:0;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
+.er-head h2{font-size:26px;line-height:1.15;margin:0}
+.er-father{margin:0;font-size:15px}
+.er-father .hint{margin-right:4px}
+.er-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.er-meta .chip{font-size:12px;padding:3px 10px}
+.er-meta .rollbtn{padding:0 2px;margin:0 -2px}
+.er-actions{display:flex;flex-wrap:wrap;gap:6px}
+@media print{.er-meta .chip{border:1px solid #999}.er-head{border-color:#ccc}}
+/* Demo mode: badge beside the app name, and the on/off switch on the Admins page */
+.demo-badge{display:inline-block;vertical-align:middle;margin-left:6px;padding:2px 7px;border-radius:999px;background:var(--lt);color:var(--li);font:700 11px var(--font-mono);letter-spacing:.06em}
+.demo-card{border-color:var(--lf)}
+.switch{display:inline-flex;align-items:center;gap:10px;min-height:44px;padding:0 4px;border:0;background:none;font-weight:600;color:var(--ink)}
+.switch::before{content:'';width:52px;height:30px;border-radius:999px;background:var(--surface2);border:1px solid var(--line);transition:background .15s}
+.switch .switch-knob{position:relative;width:24px;height:24px;margin-left:-59px;margin-right:25px;border-radius:50%;background:var(--surface);box-shadow:0 1px 3px rgba(15,23,40,.3);transition:transform .15s}
+.switch[aria-checked="true"]::before{background:var(--accent);border-color:var(--accent)}
+.switch[aria-checked="true"] .switch-knob{transform:translateX(22px)}
+.switch:disabled{opacity:.6}
+.switch-txt{min-width:2em}
