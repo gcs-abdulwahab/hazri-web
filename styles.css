@@ -1,4 +1,4 @@
-/* Hazri Register: one narrow column, phone first. Home lists every class with today's status; a class opens into Mark / Report / Students. */
+/* GCS Register: one narrow column, phone first. Home lists every class with today's status; a class opens into Mark / Report / Students. */
 :root{
   --font-display:'Bricolage Grotesque','Segoe UI',system-ui,sans-serif;
   --font-body:'Public Sans','Segoe UI',system-ui,-apple-system,sans-serif;
@@ -21,7 +21,7 @@
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--font-body);padding-inline:16px;padding-block:0 96px}
-.wrap{max-width:720px;margin:0 auto}
+.wrap{max-width:none;margin:0}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -48,6 +48,10 @@ p{margin:0}
 .btn.danger{color:var(--ai);border-color:var(--ai)}
 .btn.danger.armed{background:var(--af);color:var(--onf);border-color:var(--af)}
 .btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.busy:disabled{opacity:1;cursor:progress;display:inline-flex;align-items:center;gap:8px}
+.spin{display:inline-block;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:2s}}
 .btn.small{min-height:36px;padding:0 12px;font-size:13px}
 .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .stack{display:flex;flex-direction:column;gap:16px}
@@ -143,13 +147,12 @@ td.nm{white-space:normal;min-width:130px;max-width:190px;overflow-wrap:anywhere;
 .nav svg{width:22px;height:22px}
 .signed{margin-top:28px}
 @media (min-width:900px){
-  body{padding-left:256px}
+  body{padding-left:256px;padding-right:24px}
   .nav{top:0;right:auto;bottom:0;width:232px;flex-direction:column;border-top:0;border-right:1px solid var(--line);padding:calc(20px + env(safe-area-inset-top,0px)) 12px 20px;gap:4px}
   .nav .brand{display:block;font:700 20px var(--font-display);padding:4px 12px 20px}
   .nav button{flex:none;display:flex;align-items:center;gap:12px;font-size:14px;padding:10px 12px;min-height:44px}
   .nav .who{display:block;margin-top:auto;padding:12px;font-size:12px;color:var(--muted);overflow-wrap:anywhere;line-height:1.6}
   .nav .who b{color:var(--ink)}
-  .wrap{max-width:860px}
   .toast{left:256px;bottom:calc(16px + env(safe-area-inset-bottom,0px))}
   .signed{display:none}
 }
@@ -238,3 +241,121 @@ td.nm{white-space:normal;min-width:130px;max-width:190px;overflow-wrap:anywhere;
 .combo-opt:hover{background:var(--surface2)}
 .combo-opt[aria-selected="true"]{background:var(--accent-tint);color:var(--accent)}
 .combo-none{padding:9px 10px;color:var(--muted)}
+
+/* ---------- exam student report ---------- */
+tr.total td{border-top:2px solid var(--line)}
+tr.hl td{background:var(--accent-tint)}
+.erlegend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--muted);margin:4px 0 10px}
+.erlegend span{display:inline-flex;align-items:center;gap:6px}
+.erlegend i{position:relative;display:inline-block;width:14px;height:14px}
+.erchart{display:grid;gap:6px}
+.er-row{display:grid;grid-template-columns:minmax(80px,140px) minmax(0,1fr) 64px;gap:10px;align-items:center;font-size:14px}
+.er-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.er-val{text-align:right;color:var(--ink)}
+.er-track{position:relative;height:28px;border-bottom:1px solid var(--line)}
+.er-grid{position:absolute;top:0;bottom:0;border-left:1px dashed var(--line)}
+.er-track>.m-me,.er-track>.m-sec,.er-track>.m-cls{position:absolute;top:50%;transform:translate(-50%,-50%)}
+.m-me{width:14px;height:14px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--surface);z-index:2}
+.m-sec{width:3px;height:22px;border-radius:2px;background:var(--ink)}
+.m-cls{width:0;height:22px;border-left:3px dashed var(--muted)}
+.erlegend i.m-me{width:12px;height:12px}
+.erlegend i.m-sec{width:3px;height:14px}
+.erlegend i.m-cls{height:14px}
+.er-axis .er-track{height:18px;border:0;font:12px var(--font-mono);color:var(--muted)}
+.er-axis .er-track span{position:absolute;top:0;transform:translateX(-50%)}
+.er-axis .er-track span:first-child{transform:none}
+.er-axis .er-track span:last-child{transform:translateX(-100%)}
+
+@media print{
+  .nav,.noprint,.toast,.top .icon-btn,.save{display:none!important}
+  body{background:#fff}
+  .main{margin:0!important;padding:0!important}
+  .card{box-shadow:none;break-inside:avoid}
+}
+
+/* exam marks: absent */
+.mkcell{display:inline-flex;align-items:center;gap:6px}
+.mkcell .abs{display:inline-flex;align-items:center;width:90px;color:var(--ai);font-weight:600}
+tr.ab td.nm{color:var(--muted)}
+
+/* exam submission grid */
+table.grid th[scope=row]{white-space:nowrap}
+table.grid td{vertical-align:top;padding:6px}
+.gcell{display:grid;gap:4px;justify-items:start;width:100%;min-width:120px;text-align:left;background:none;border:1px solid transparent;border-radius:10px;padding:6px;cursor:pointer;font:inherit;color:inherit}
+.gcell:hover{border-color:var(--line);background:var(--surface2)}
+.gcell .tline{font-size:12px}
+
+/* exam saved result */
+.result{border-left:4px solid var(--accent)}
+.result:focus{outline:none}
+.rtiles .rp b{color:var(--pi)}
+.rtiles .rf b{color:var(--ai)}
+.rtiles .ra b{color:var(--li)}
+
+/* year tabs on Classes / My classes */
+.yeartabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 14px}
+.yeartabs button{display:grid;gap:2px;justify-items:center;padding:12px 8px;min-height:64px;border:2px solid var(--line);border-radius:14px;background:var(--surface);color:var(--muted);font:700 16px var(--font-display)}
+.yeartabs button:hover{border-color:var(--accent)}
+.yeartabs .ycount{font:500 12px var(--font-body)}
+.yeartabs button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+
+/* print helpers */
+.printonly{display:none}
+@media print{
+  .printonly{display:block}
+  .mkcell .btn{display:none!important}
+  .tbl-wrap{overflow:visible!important}
+}
+
+/* notifications */
+.nav button{position:relative}
+.badge{position:absolute;top:4px;left:calc(50% + 6px);min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--af);color:var(--onf);font:700 11px/18px var(--font-body);text-align:center}
+@media (min-width:900px){.badge{position:static;margin-left:auto}}
+.notif.new{border-left:4px solid var(--af)}
+
+/* phone menu: many items scroll sideways instead of being squeezed */
+@media (max-width:899px){
+  .nav{overflow-x:auto;scrollbar-width:none}
+  .nav::-webkit-scrollbar{display:none}
+  .nav button{flex:0 0 auto;min-width:76px}
+}
+
+/* Edit students: roll · name · shift · remove */
+.srow-edit:has(.shiftsel){grid-template-columns:84px minmax(0,1fr) 120px auto}
+.shiftsel{min-height:36px;padding:4px 8px}
+@media (max-width:480px){.srow-edit:has(.shiftsel){grid-template-columns:72px minmax(0,1fr);}.srow-edit:has(.shiftsel) .shiftsel{grid-column:1}}
+
+/* print button at the end of a report */
+.printbar{justify-content:center;margin-top:4px}
+.printbar .btn{min-width:200px}
+@media print{
+  .report,.card{border:1px solid #ccc}
+  .chip{border:1px solid #999}
+}
+
+/* one-page printing of student reports (see fitPrint in app.js) */
+@page{size:A4 portrait;margin:10mm}
+html.printfit body{padding:0!important;margin:0!important;background:#fff}
+html.printfit .nav,html.printfit .noprint,html.printfit .toast,html.printfit .top .icon-btn,html.printfit .save{display:none!important}
+html.printfit .main{width:718px;margin:0!important;padding:0!important}
+html.printfit .stack{gap:8px}
+html.printfit .card{padding:10px 12px;box-shadow:none}
+html.printfit .tbl-wrap{overflow:visible!important}
+@media print{html.printfit .main{break-inside:avoid;page-break-inside:avoid}}
+/* centre the report on the A4 sheet (printable area 190 × 277 mm ≈ 718 × 1047 px; PRINT_H in app.js is 1040) */
+@media print{html.printfit .wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:1040px}}
+
+/* comparison chart: 5% scale */
+.er-grid{border-left:1px solid var(--line)}
+.er-grid.minor{border-left:1px dashed var(--line);opacity:.7}
+.er-axis .er-track span{font-size:10px}
+@media (max-width:700px){.er-axis .er-track span.odd{display:none}}
+
+/* comparison chart: every row uses the same columns, so subject names line up on the left */
+.er-row{grid-template-columns:140px minmax(0,1fr) 64px}
+.er-name{text-align:left;justify-self:start;width:100%}
+.er-axis .er-track span{transform:translateX(-50%)}
+.er-axis .er-track span:first-child{transform:none}
+.er-axis .er-track span:last-child{transform:translateX(-100%)}
+@media (max-width:700px){.er-row{grid-template-columns:96px minmax(0,1fr) 56px}}
+html.printfit .er-row{grid-template-columns:120px minmax(0,1fr) 56px}

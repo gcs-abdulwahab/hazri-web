@@ -47,6 +47,13 @@ function progByName(n){return progList().filter(function(p){return p.name===n;})
 function mtOf(cid,m){return (S.mt&&S.mt[cid]&&S.mt[cid][m])||null;}
 function monthOpen(m){return !!(S.months&&S.months[m]);}
 function seesAllMonths(){return isMgr()||!!ui.admin;}
+/* The registrar or super admin can hide Attendance from teachers (app_settings.attendance_hidden). Admins always see it. */
+function attHidden(){return !!S.attHidden&&!ui.admin;}
+function setAttHidden(v){
+  if(!isMgr())return;S.attHidden=v;
+  run(async function(){chk(await sb.from('app_settings').upsert({key:'attendance_hidden',value:v,updated_by:ui.email,updated_at:new Date().toISOString()},{onConflict:'key'}));});
+  render();toast(v?'Attendance is now hidden from teachers.':'Attendance is now shown to teachers.');
+}
 function monthVisible(m){return seesAllMonths()||monthOpen(m);}
 function isMine(c){return ui.noAssign||(c.assign||[]).some(function(a){return a.email===ui.email;});}
 function canEditMonth(c,m){return isMgr()||(monthOpen(m)&&isMine(c));}
@@ -84,6 +91,8 @@ function viewAtt(){
   if(ui.noMonthly)return h+'<section class="empty"><h2>'+(mgr?'Attendance months are not available yet':'No month is open yet')+'</h2><p class="muted">'+(mgr?'Monthly attendance is being switched on for the college. Please check again shortly.':'The registrar opens a month when its attendance is due.')+'</p></section>';
   var months=seesAllMonths()?Object.keys(S.months||{}).sort():openMonths(),regs=myRegs(),A=ui.amf||(ui.amf={m:nextNewMonth(),open:true,del:''});
   h+='<div class="stack">';
+  if(mgr&&!ui.noSettings)h+='<section class="card"><h3>Teachers</h3><p class="hint">'+(S.attHidden?'<b class="warn">Attendance is hidden from teachers.</b> They cannot see this page or enter totals.':'<b class="done">Attendance is shown to teachers.</b> They see the months you open.')+'</p>'+
+    '<div class="row"><button class="btn small'+(S.attHidden?' primary':'')+'" data-act="atthide" data-v="'+(S.attHidden?'0':'1')+'">'+(S.attHidden?'Show Attendance to teachers':'Hide Attendance from teachers')+'</button></div></section>';
   if(mgr)h+='<section class="card"><h3>Add a month</h3><div class="row" style="align-items:flex-end"><label class="lbl" style="flex:1;min-width:170px">Month<input class="field mono" id="amNew" type="month" value="'+esc(A.m)+'"></label>'+
     '<button class="btn primary" data-act="amadd">Add month</button></div>'+
     '<label class="chk"><input type="checkbox" id="amOpen"'+(A.open?' checked':'')+'><span>Open for teachers straight away</span></label></section>';
@@ -208,12 +217,565 @@ function saveEntry(){
   run(async function(){chk(await sb.from('monthly_totals').upsert({class_id:cid,month:m,delivered:d,attended:att,updated_by:ui.email,updated_at:row.at},{onConflict:'class_id,month'}));});
   render();toast(blank?'Saved. '+blank+' student'+(blank===1?' is':'s are')+' still blank.':'Saved. '+c.students.length+' students entered.');
 }
+/* ---------- exams: the registrar creates an exam (e.g. December Test) and opens it; teachers enter marks per register ---------- */
+function examById(id){return (S.exams||[]).filter(function(x){return x.id===id;})[0]||null;}
+function emOf(cid,eid){return (S.em&&S.em[cid]&&S.em[cid][eid])||null;}
+function examVisible(ex){return !!ex&&(seesAllMonths()||ex.open);}
+/* Teachers submit marks once: after saving, only the registrar or super admin can change them. */
+function canEditExam(c,ex){return !!ex&&(isMgr()||(ex.open&&isMine(c)&&!emOf(c.id,ex.id)));}
+function visibleExams(){return (S.exams||[]).filter(examVisible);}
+function markNum(v){return typeof v==='number'?v:null;}
+function exStatus(c,ex){
+  var e=emOf(c.id,ex.id),n=c.students.length;
+  if(!e)return {state:'none',filled:0,n:n,got:0,max:0};
+  var filled=0,got=0,max=0;
+  c.students.forEach(function(st){var v=e.marks[st.id];if(v==null||v==='')return;filled++;if(markNum(v)!=null){got+=v;max+=e.total;}});
+  return {state:n>0&&filled===n?'done':'part',filled:filled,n:n,got:got,max:max};
+}
+function exChip(c,ex){
+  var st=exStatus(c,ex);
+  if(!st.n)return '<span class="chip">No students</span>';
+  if(st.state==='none')return '<span class="chip">Not entered</span>';
+  if(st.state==='part')return '<span class="chip L">'+st.filled+'/'+st.n+'</span>';
+  return '<span class="chip P">Avg '+pctText(st.max?st.got/st.max*100:null)+'</span>';
+}
+function exProgress(list,ex){
+  var done=list.filter(function(c){return exStatus(c,ex).state==='done';}).length,all=list.length;
+  return '<span class="prog"><span class="'+(all&&done===all?'t-yes':'t-no')+'">'+done+'/'+all+' entered</span><span class="bar"><i class="P" style="flex:'+done+'"></i><i class="U" style="flex:'+(all-done)+'"></i></span></span>';
+}
+function examMissing(mgr){
+  return '<section class="empty"><h2>'+(mgr?'Exams are not available yet':'No exam is open yet')+'</h2><p class="muted">'+(mgr?'Exams need a one-time database update (exams.sql). Please check again shortly.':'The registrar opens an exam when its marks are due.')+'</p></section>';
+}
+function viewExams(){
+  var mgr=isMgr(),h=topbar('Exams',mgr?'Create exams and open them for teachers':'Exams open for marks',false),wait=loadingBody();
+  if(wait)return h+wait;
+  if(ui.noExams)return h+examMissing(mgr);
+  var list=visibleExams(),regs=myRegs(),F=ui.exf||(ui.exf={name:'',open:true,del:''});
+  h+='<div class="stack">';
+  if(mgr)h+='<section class="card"><h3>Add an exam</h3><div class="row" style="align-items:flex-end">'+
+    '<label class="lbl" style="flex:2;min-width:180px">Exam name<input class="field" id="exName" maxlength="100" placeholder="December Test" value="'+esc(F.name)+'" autocomplete="off"></label>'+
+    '<label class="lbl" style="flex:0 1 130px">Pass mark %<input class="field mono" id="exPass" type="number" inputmode="decimal" min="0" max="100" step="0.5" value="'+esc(F.pass==null?'33':F.pass)+'"></label>'+
+    '<button class="btn primary" data-act="exadd">Add exam</button></div>'+
+    '<label class="chk"><input type="checkbox" id="exOpen"'+(F.open?' checked':'')+'><span>Open for teachers straight away</span></label>'+
+    '<p class="hint">Each teacher enters the total marks for their own subject when entering marks.</p></section>';
+  if(!list.length)return h+'<section class="empty"><h2>'+(mgr?'No exams yet':'No exam is open yet')+'</h2><p class="muted">'+(mgr?'Add the first exam above, for example December Test.':'The registrar opens an exam when its marks are due. It then appears here.')+'</p></section></div>';
+  h+='<ul class="classes">'+list.map(function(ex){
+    var armed=F.del===ex.id,n=examEntries(ex.id);
+    return '<li class="card"><button class="tog" data-act="exopen" data-id="'+esc(ex.id)+'"><span><h2 style="margin:0">'+esc(ex.name)+'</h2><span class="hint">Pass mark '+ex.pass+'%'+(seesAllMonths()?' · '+(ex.open?'<b class="done">Open to teachers</b>':'Closed for teachers'):'')+'</span>'+exProgress(regs,ex)+'</span></button>'+
+      '<div class="row" style="gap:6px;margin-top:10px">'+
+      (mgr?'<button class="btn small'+(ex.open?'':' primary')+'" data-act="extog" data-id="'+esc(ex.id)+'">'+(ex.open?'Close for teachers':'Open for teachers')+'</button>':'')+
+      '<button class="btn small" data-act="exopen" data-id="'+esc(ex.id)+'">'+(mgr||ex.open?'Enter marks':'View')+'</button>'+
+      (ui.admin?'<button class="btn small" data-act="exrep" data-id="'+esc(ex.id)+'">Exam report</button><button class="btn small" data-act="exxl" data-id="'+esc(ex.id)+'">Download Excel</button>':'')+
+      (mgr?'<button class="btn small" data-act="expass" data-id="'+esc(ex.id)+'">Pass mark</button>':'')+
+      (mgr?'<button class="btn small danger'+(armed?' armed':'')+'" data-act="exdel" data-id="'+esc(ex.id)+'">'+(armed?(n?'Tap again: delete exam and '+n+' entr'+(n===1?'y':'ies'):'Tap again to delete'):'Delete')+'</button>':'')+
+      '</div>'+(mgr&&F.pe===ex.id?'<div class="row" style="align-items:flex-end;margin-top:10px"><label class="lbl" style="flex:0 1 160px">Pass mark %<input class="field mono" id="exPassEdit" type="number" inputmode="decimal" min="0" max="100" step="0.5" value="'+esc(F.peVal)+'"></label><button class="btn small primary" data-act="expasssave" data-id="'+esc(ex.id)+'">Save</button><button class="btn small" data-act="expasscancel">Cancel</button></div>':'')+'</li>';
+  }).join('')+'</ul></div>';
+  return h;
+}
+function parsePass(v){var s2=String(v==null?'':v).trim();if(!/^\d+(\.\d{1,2})?$/.test(s2))return null;var n=parseFloat(s2);return n>=0&&n<=100?n:null;}
+function savePass(id){
+  var ex=examById(id),F=ui.exf;if(!isMgr()||!ex||!F)return;var pm=parsePass(F.peVal);
+  if(pm==null){toast('Pass mark must be a number from 0 to 100.');return;}
+  ex.pass=pm;F.pe='';
+  run(async function(){chk(await sb.from('exams').update({pass_pct:pm,updated_by:ui.email,updated_at:new Date().toISOString()}).eq('id',ex.id));});
+  render();toast(ex.name+': pass mark is now '+pm+'%.');
+}
+function examEntries(eid){var n=0;Object.keys(S.em||{}).forEach(function(cid){if(S.em[cid][eid])n++;});return n;}
+function addExam(){
+  if(!isMgr())return;var F=ui.exf,name=String(F.name||'').trim().replace(/\s+/g,' ');
+  if(!name){toast('Enter the exam name, for example December Test.');var ni=document.getElementById('exName');if(ni)ni.focus();return;}
+  if((S.exams||[]).some(function(x){return x.name.toLowerCase()===name.toLowerCase();})){toast(name+' is already in the list.');return;}
+  var pm=parsePass(F.pass==null?'33':F.pass);if(pm==null){toast('Pass mark must be a number from 0 to 100.');var pi=document.getElementById('exPass');if(pi)pi.focus();return;}
+  var ex={id:newId(),name:name.slice(0,100),pass:pm,open:!!F.open,created:new Date().toISOString()};
+  S.exams=(S.exams||[]).concat([ex]);
+  run(async function(){chk(await sb.from('exams').insert({id:ex.id,name:ex.name,pass_pct:ex.pass,open:ex.open,updated_by:ui.email}));});
+  ui.exf={name:'',pass:F.pass,open:F.open,del:''};render();
+  toast(ex.name+' added'+(ex.open?' and open for teachers.':'. Open it when teachers should enter marks.'));
+}
+function toggleExam(id){
+  var ex=examById(id);if(!isMgr()||!ex)return;ex.open=!ex.open;
+  run(async function(){chk(await sb.from('exams').update({open:ex.open,updated_by:ui.email,updated_at:new Date().toISOString()}).eq('id',ex.id));});
+  render();toast(ex.name+(ex.open?' is open. Teachers can now enter marks.':' is closed. Teachers can no longer see it.'));
+}
+function deleteExam(id){
+  var ex=examById(id);if(!isMgr()||!ex)return;var n=examEntries(id);
+  S.exams=S.exams.filter(function(x){return x.id!==id;});Object.keys(S.em||{}).forEach(function(cid){delete S.em[cid][id];});ui.exf.del='';
+  run(async function(){chk(await sb.from('exams').delete().eq('id',id));});
+  render();toast(ex.name+' deleted'+(n?' with its '+n+' entr'+(n===1?'y':'ies')+'.':'.'));
+}
+function viewExam(){
+  var ex=examById(ui.ex),wait=loadingBody();
+  if(!wait&&!examVisible(ex)){ui.view='exams';return viewExams();}
+  var h=topbar(ex?ex.name:'Exam',ex?(seesAllMonths()?(ex.open?'Open to teachers':'Closed for teachers'):'Enter marks for each of your subjects'):'','exback');
+  if(wait)return h+wait;
+  var all=myRegs(),f=ui.cFilter||YEARS[0],list=seesAllMonths()?all.filter(function(c){return c.name.indexOf(f)===0;}):all;
+  h+='<div class="stack">';
+  if(seesAllMonths())h+='<div class="seg" role="group" aria-label="Year">'+YEARS.map(function(y){return '<button data-act="cfilter" data-v="'+y+'" aria-pressed="'+(f===y)+'">'+y+'</button>';}).join('')+'</div>';
+  if(!list.length)return h+'<section class="empty"><p class="muted">'+(seesAllMonths()?'No '+esc(f)+' classes.':'No subjects are assigned to you yet.')+'</p></section></div>';
+  h+='<div class="card">'+exProgress(list,ex)+(ui.admin?'<div class="row" style="margin-top:10px"><button class="btn primary" data-act="exrep" data-id="'+esc(ex.id)+'">Exam report</button></div>':'')+'</div>';
+  if(seesAllMonths()){
+    var mode=ui.exMode||'grid';
+    h+=exSummary(list,ex)+'<div class="seg" role="group" aria-label="View">'+[['grid','By class'],['teacher','By teacher'],['list','List']].map(function(o){return '<button data-act="exmode" data-v="'+o[0]+'" aria-pressed="'+(mode===o[0])+'">'+o[1]+'</button>';}).join('')+'</div>';
+    if(mode==='grid')return h+exGrid(list,ex)+'</div>';
+    if(mode==='teacher')return h+exByTeacher(list,ex)+'</div>';
+  }
+  var byC={},num=function(a,b){return a.localeCompare(b,undefined,{numeric:true});};
+  /* Teachers: one flat list of tiles, each showing its class and section. No collapsible groups. */
+  if(!seesAllMonths()){
+    var tiles=list.slice().sort(function(a,b){return num(a.name,b.name)||(a.subject||'').localeCompare(b.subject||'');});
+    return h+'<div class="card"><ul class="subrows">'+tiles.map(function(c){
+      var sp=splitName(c.name);
+      return '<li><div class="subrow"><button class="subopen" data-act="eeopen" data-cid="'+esc(c.id)+'"><span><b>'+esc(sp.head)+'</b>'+(sp.sec?' · <b>'+esc(sp.sec)+'</b>':'')+'<br><span class="tline">'+esc(c.subject||'Register')+'</span></span>'+exChip(c,ex)+'</button></div></li>';
+    }).join('')+'</ul></div></div>';
+  }
+  list.forEach(function(c){var sp=splitName(c.name),g=byC[sp.head]||(byC[sp.head]={});(g[sp.sec]||(g[sp.sec]=[])).push(c);});
+  h+=Object.keys(byC).sort(num).map(function(hd){
+    var g=byC[hd],secs=Object.keys(g).sort(num),regs=[].concat.apply([],secs.map(function(k){return g[k];})),key='ex|'+hd,open=isOpen(key,!seesAllMonths());
+    var head='<div class="headrow"><button class="tog" data-act="tog" data-k="'+esc(key)+'" aria-expanded="'+open+'"><span class="chev" aria-hidden="true"></span><span><h2 style="margin:0">'+esc(hd.indexOf(f+' · ')===0&&seesAllMonths()?hd.slice(f.length+3):hd)+'</h2>'+exProgress(regs,ex)+'</span></button></div>';
+    if(!open)return '<section class="cgroup">'+head+'</section>';
+    return '<section class="cgroup">'+head+'<div class="stack" style="gap:10px">'+secs.map(function(sn){
+      return '<div class="card secbox">'+(sn?'<h3 style="margin:0 0 8px">'+esc(sn)+'</h3>':'')+'<ul class="subrows">'+g[sn].sort(function(a,b){return (a.subject||'').localeCompare(b.subject||'');}).map(function(c){
+        var tch=currentTeacher(c,todayISO());
+        return '<li><div class="subrow"><button class="subopen" data-act="eeopen" data-cid="'+esc(c.id)+'"><span><b>'+esc(c.subject||'Register')+'</b><br><span class="tline '+(tch?'t-yes':'t-no')+'">'+(tch?esc(teacherLabel(tch)):'No teacher assigned')+'</span></span>'+exChip(c,ex)+'</button></div></li>';
+      }).join('')+'</ul></div>';
+    }).join('')+'</div></section>';
+  }).join('');
+  return h+'</div>';
+}
+/* Registrar views of who has submitted marks: totals, a class grid (sections × subjects) and pending work by teacher. */
+function exSummary(list,ex){
+  var n={done:0,part:0,none:0};list.forEach(function(c){var s=exStatus(c,ex);if(!s.n)return;n[s.state]++;});
+  var all=n.done+n.part+n.none;
+  return '<div class="tally tiles"><div><b>'+n.done+'<span class="of">/'+all+'</span></b><small>Submitted</small></div><div><b>'+n.part+'</b><small>Partly entered</small></div><div><b>'+n.none+'</b><small>Not submitted</small></div><div><b>'+(all?Math.round(n.done/all*100):0)+'%</b><small>Complete</small></div></div>';
+}
+function exCell(c,ex){
+  var s=exStatus(c,ex),tch=currentTeacher(c,todayISO());
+  var st=!s.n?'<span class="chip">No students</span>':s.state==='done'?'<span class="chip P">✓ Submitted</span>':s.state==='part'?'<span class="chip L">'+s.filled+'/'+s.n+' entered</span>':'<span class="chip A">Not submitted</span>';
+  return '<button class="gcell" data-act="eeopen" data-cid="'+esc(c.id)+'" title="Open '+esc(c.subject||'register')+'">'+st+'<span class="tline '+(tch?'t-yes':'t-no')+'">'+(tch?esc(teacherLabel(tch)):'No teacher')+'</span></button>';
+}
+function exGrid(list,ex){
+  var heads={},order=[];
+  list.forEach(function(c){var sp=splitName(c.name);if(!heads[sp.head]){heads[sp.head]={secs:{},subs:[]};order.push(sp.head);}var H=heads[sp.head];
+    (H.secs[sp.sec]||(H.secs[sp.sec]={}))[subjKey(c.subject)]=c;if(!H.subs.some(function(x){return subjKey(x)===subjKey(c.subject);}))H.subs.push(c.subject||'Register');});
+  return order.sort(numCmp).map(function(hd){
+    var H=heads[hd],secs=Object.keys(H.secs).sort(numCmp),regs=[];secs.forEach(function(s){Object.keys(H.secs[s]).forEach(function(k){regs.push(H.secs[s][k]);});});
+    var f=ui.cFilter||YEARS[0],title=hd.indexOf(f+' · ')===0?hd.slice(f.length+3):hd;
+    return '<section class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">'+esc(title)+'</h2>'+exProgress(regs,ex)+'</div>'+
+      '<div class="tbl-wrap" style="margin-top:10px"><table class="grid"><thead><tr><th>Section</th>'+H.subs.map(function(s){return '<th>'+esc(s)+'</th>';}).join('')+'</tr></thead><tbody>'+
+      secs.map(function(sn){return '<tr><th scope="row">'+esc(sn||'—')+'</th>'+H.subs.map(function(s){var c=H.secs[sn][subjKey(s)];return '<td>'+(c?exCell(c,ex):'<span class="muted">—</span>')+'</td>';}).join('')+'</tr>';}).join('')+
+      '</tbody></table></div></section>';
+  }).join('');
+}
+function exByTeacher(list,ex){
+  var by={},keys=[];
+  list.forEach(function(c){var s=exStatus(c,ex);if(!s.n||s.state==='done')return;var t=currentTeacher(c,todayISO())||'';if(!by[t]){by[t]=[];keys.push(t);}by[t].push({c:c,s:s});});
+  if(!keys.length)return '<section class="empty"><h2>Everyone has submitted</h2><p class="muted">All subjects with students have marks entered for '+esc(ex.name)+'.</p></section>';
+  keys.sort(function(a,b){if(!a)return 1;if(!b)return -1;return teacherLabel(a).localeCompare(teacherLabel(b));});
+  return '<section class="card"><h3>Still to submit</h3><p class="hint">'+keys.filter(Boolean).length+' teacher'+(keys.filter(Boolean).length===1?'':'s')+' have subjects not fully entered.</p><ul class="list">'+keys.map(function(t){
+    return '<li style="display:block;padding:10px 0"><b class="'+(t?'':'short')+'">'+(t?esc(teacherLabel(t)):'No teacher assigned')+'</b>'+(t?' <span class="hint">'+esc(t)+'</span>':'')+' · '+by[t].length+' subject'+(by[t].length===1?'':'s')+
+      '<ul class="subrows" style="margin-top:6px">'+by[t].sort(function(a,b){return numCmp(a.c.name,b.c.name);}).map(function(x){
+        return '<li><div class="subrow"><button class="subopen" data-act="eeopen" data-cid="'+esc(x.c.id)+'"><span><b>'+esc(x.c.subject||'Register')+'</b><br><span class="hint">'+esc(secLabel(x.c.name))+'</span></span>'+(x.s.state==='part'?'<span class="chip L">'+x.s.filled+'/'+x.s.n+' entered</span>':'<span class="chip A">Not submitted</span>')+'</button></div></li>';
+      }).join('')+'</ul></li>';
+  }).join('')+'</ul></section>';
+}
+function startExamEntry(cid,eid){
+  var c=S.classes[cid],ex=examById(eid);if(!c||!examVisible(ex))return;var e=emOf(cid,eid),marks={};
+  c.students.forEach(function(st){var v=e&&e.marks[st.id];marks[st.id]=v==null?'':String(v);});
+  ui.ee={cid:cid,eid:eid,total:e?String(e.total):'',marks:marks,dirty:false,warned:false};
+  ui.view='examentry';window.scrollTo(0,0);render();
+}
+/* A mark is blank, A (absent), or a number from 0 to the total with up to two decimals. */
+function parseMark(raw,tot){
+  var s=String(raw==null?'':raw).trim();
+  if(s==='')return {blank:true};
+  if(/^(a|ab|abs|absent)$/i.test(s))return {v:'A'};
+  if(!/^\d+(\.\d{1,2})?$/.test(s))return {err:'Enter marks as a number, or A for absent.'};
+  var v=parseFloat(s);if(tot>0&&v>tot)return {err:'More than '+tot};
+  return {v:v};
+}
+function eeCell(E,sid){
+  var tot=parseInt(E.total,10),p=parseMark(E.marks[sid],tot);
+  if(p.blank)return {t:'–',cls:''};
+  if(p.err)return {t:p.err.indexOf('More')===0?p.err:'Number or A',cls:'short'};
+  if(p.v==='A')return {t:'Absent',cls:'short'};
+  if(!(tot>0))return {t:'–',cls:''};
+  var pc=p.v/tot*100;
+  var pm=passOf(examById(E.eid));
+  return {t:(Math.round(pc*10)/10)+'%'+(pc<pm?' · Fail':''),cls:pc<pm?'short':''};
+}
+/* Pass mark for exams, as a % of the subject's total marks. */
+var PASS_PCT=33;
+function passOf(ex){return ex&&ex.pass!=null?ex.pass:PASS_PCT;}
+/* Result of one saved subject: passed / failed / absent / not entered. */
+function exResult(c,e,pm){
+  if(pm==null)pm=PASS_PCT;
+  var r={n:c.students.length,pass:0,fail:0,abs:0,none:0,got:0,k:0,total:e?e.total:0};
+  c.students.forEach(function(st){var v=e?e.marks[st.id]:null;
+    if(v==null||v===''){r.none++;return;}if(v==='A'){r.abs++;return;}
+    var pc=v/e.total*100;r.got+=pc;r.k++;if(pc>=pm)r.pass++;else r.fail++;});
+  r.avg=r.k?r.got/r.k:null;r.passPct=r.k?r.pass/r.k*100:null;return r;
+}
+function exResultCard(c,e,ex){
+  var pm=passOf(ex),r=exResult(c,e,pm);
+  return '<section class="card result" id="eeResult" tabindex="-1"><h3 style="margin:0 0 4px">Saved result</h3>'+
+    '<p class="hint" style="margin:0 0 10px">Out of '+r.total+' marks · pass mark '+pm+'%'+(e.by?' · saved by '+esc(teacherLabel(e.by))+(e.at?' on '+esc(fmtShort(e.at.slice(0,10))):''):'')+'</p>'+
+    '<div class="tally tiles rtiles"><div class="rp"><b>'+r.pass+'</b><small>Passed</small></div><div class="rf"><b>'+r.fail+'</b><small>Failed</small></div><div class="ra"><b>'+r.abs+'</b><small>Absent</small></div><div><b>'+r.none+'</b><small>Not entered</small></div></div>'+
+    '<p class="hint" style="margin:10px 0 0">'+r.n+' student'+(r.n===1?'':'s')+(r.k?' · pass rate '+pct1(r.passPct)+' of those who took the test · class average '+pct1(r.avg):'')+'</p></section>';
+}
+function eeSummary(c,E){
+  var tot=parseInt(E.total,10),filled=0,got=0,k=0,ab=0;
+  c.students.forEach(function(st){var p=parseMark(E.marks[st.id],tot);if(p.blank||p.err)return;filled++;if(p.v==='A')ab++;else{got+=p.v;k++;}});
+  return filled+' of '+c.students.length+' entered'+(ab?' · '+ab+' absent':'')+(tot>0&&k?' · class average '+pctText(got/(k*tot)*100):'');
+}
+function viewExamEntry(){
+  var E=ui.ee,c=E&&S.classes[E.cid],ex=E&&examById(E.eid);if(!c||!ex){ui.view='exams';ui.ee=null;return viewExams();}
+  var ro=!canEditExam(c,ex),e=emOf(c.id,ex.id),mgr=isMgr(),tch=currentTeacher(c,todayISO());
+  var h=topbar(c.subject||'Register',c.name+' · '+ex.name,'eeback');
+  h+='<div class="stack">';
+  h+='<div class="row noprint"><button class="btn" data-act="eeprint">Print marks</button></div>';
+  h+='<p class="printonly"><b>'+esc(ex.name)+'</b> · '+esc(c.name)+' · '+esc(c.subject||'')+(tch?' · Teacher: '+esc(teacherLabel(tch)):'')+'</p>';
+  if(ro)h+='<p class="hint warn noprint" role="status">'+(e&&isMine(c)?'Marks are submitted. Only the registrar can change them now. You can still print them.':ex.open?'This subject is not assigned to you, so you can only view it.':esc(ex.name)+' is closed. Only the registrar can change it.')+'</p>';
+  if(!c.students.length)return h+'<section class="empty"><h2>No students yet</h2><p class="muted">Students are added by the registrar from Classes.</p></section></div>';
+  if(e)h+=exResultCard(c,e,ex);
+  if(ro){
+    h+='<p class="hint">Total marks: <b>'+(e?e.total:'not entered')+'</b></p>';
+  }else{
+    h+='<section class="card noprint"><div class="row" style="align-items:flex-end"><label class="lbl" style="flex:1;min-width:160px">Total marks for '+esc(c.subject||'this subject')+'<input class="field mono" id="eeTotal" type="number" inputmode="numeric" min="1" max="1000" value="'+esc(E.total)+'"></label></div>'+
+      '<p class="hint">For a student who did not take the test, press Absent (or type A).</p>'+
+      '<div class="row"><button class="btn small" data-act="eeabsall">Mark all blank students absent</button></div>'+
+      '<p class="hint" id="eeSum">'+esc(eeSummary(c,E))+'</p>'+
+      (mgr?'':'<p class="hint warn"><b>Check carefully before submitting.</b> Once submitted, you cannot change the marks; only the registrar can.</p>')+'</section>';
+  }
+  h+='<div class="tbl-wrap"><table class="marks"><thead><tr><th>Roll</th><th>Student</th><th>Marks'+(ro&&e?' (out of '+e.total+')':'')+'</th><th>%</th></tr></thead><tbody>'+c.students.map(function(st,i){
+    var pc=eeCell(E,st.id),ab=parseMark(E.marks[st.id],0).v==='A',who=esc(st.name||st.roll),val=String(E.marks[st.id]==null?'':E.marks[st.id]);
+    var cell=ro?(ab?'<b class="short">Absent</b>':'<span class="mono">'+(val===''?'–':esc(val))+'</span>'):
+      '<span class="mkcell">'+(ab?'<span class="field mono abs" aria-hidden="true">Absent</span>':'<input class="field mono" style="width:90px" type="text" inputmode="decimal" autocomplete="off" data-ee="'+esc(st.id)+'" data-i="'+i+'" value="'+esc(val)+'" aria-label="Marks of '+who+'">')+
+      '<button class="btn small'+(ab?' danger armed':'')+'" data-act="eeabs" data-sid="'+esc(st.id)+'" aria-pressed="'+ab+'" aria-label="'+(ab?'Undo absent for ':'Mark absent: ')+who+'">'+(ab?'Undo':'Absent')+'</button></span>';
+    return '<tr'+(ab?' class="ab"':'')+'><td class="mono">'+esc(st.roll)+'</td><td class="nm" dir="auto">'+esc(st.name)+'</td><td>'+cell+'</td><td class="mono" id="eep'+i+'"><b class="'+pc.cls+'">'+esc(pc.t)+'</b></td></tr>';
+  }).join('')+'</tbody></table></div>';
+  if(!ro)h+='<div class="row noprint"><button class="btn primary'+(E.confirm?' danger armed':'')+'" data-act="eesave">'+(mgr?'Save':E.confirm?'Tap again to submit: marks cannot be changed after':'Submit marks')+'</button>'+(E.confirm?'<button class="btn" data-act="eecancel">Not yet</button>':'<button class="btn" data-act="eeback">Back</button>')+'</div>';
+  h+='<p class="printonly hint">Printed '+esc(fmtLong(todayISO()))+(e&&e.by?' · submitted by '+esc(teacherLabel(e.by)):'')+'</p>';
+  return h+'</div>';
+}
+function eeRefresh(){
+  var E=ui.ee,c=E&&S.classes[E.cid];if(!c)return;
+  c.students.forEach(function(st,i){var el=document.getElementById('eep'+i);if(el){var pc=eeCell(E,st.id);el.innerHTML='<b class="'+pc.cls+'">'+esc(pc.t)+'</b>';}});
+  var sm=document.getElementById('eeSum');if(sm)sm.textContent=eeSummary(c,E);
+}
+function saveExamEntry(){
+  var E=ui.ee,c=E&&S.classes[E.cid],ex=E&&examById(E.eid);if(!c||!canEditExam(c,ex))return;
+  var tot=parseInt(E.total,10);
+  if(isNaN(tot)||String(tot)!==String(E.total).trim()||tot<1||tot>1000){toast('Enter the total marks (1 to 1000).');var el=document.getElementById('eeTotal');if(el)el.focus();return;}
+  var marks={},blank=0,bad='';
+  c.students.forEach(function(st){var p=parseMark(E.marks[st.id],tot);if(p.blank){blank++;return;}if(p.err){bad=bad||'Roll '+st.roll+': '+(p.err.indexOf('More')===0?'marks are more than the total of '+tot+'.':p.err);return;}marks[st.id]=p.v;});
+  if(bad){toast(bad);return;}
+  if(!isMgr()){
+    if(blank){E.confirm=false;toast(blank+' student'+(blank===1?' has':'s have')+' no marks. Enter marks or press Absent for every student before submitting.');var fb=document.querySelector('[data-ee]');c.students.some(function(st){if(parseMark(E.marks[st.id],tot).blank){fb=document.querySelector('[data-ee="'+st.id+'"]');return true;}});if(fb)fb.focus();return;}
+    if(!E.confirm){E.confirm=true;render();var sb2=document.querySelector('[data-act="eesave"]');if(sb2)sb2.focus();return;}
+  }
+  E.confirm=false;
+  var row={total:tot,marks:marks,by:ui.email,at:new Date().toISOString()},cid=c.id,eid=ex.id,mgrSave=isMgr();
+  var notes=mgrSave?marksChangeNotes(c,ex,emOf(cid,eid),row):[];
+  /* Wait for the database before telling anyone the marks are saved. If it refuses, nothing changes on screen
+     and the typed marks stay in the form so they can be submitted again. */
+  if(E.saving)return;E.saving=true;toast('Saving marks…');
+  run(async function(){var rec={class_id:cid,exam_id:eid,total:tot,marks:marks,updated_by:ui.email,updated_at:row.at};
+    try{
+      if(mgrSave)chk(await sb.from('exam_marks').upsert(rec,{onConflict:'class_id,exam_id'}));
+      else chk(await sb.from('exam_marks').insert(rec));
+    }catch(e){
+      E.saving=false;console.error(e);render();
+      var dup=e&&(e.code==='23505'||/duplicate|row-level security/i.test(e.message||''));
+      toast(dup?'Not saved: marks for this register were already submitted. Ask the registrar to check or correct them.'
+               :'Not saved: '+(e&&e.message?e.message:'the connection failed')+'. Your marks are still here; please try again.');
+      return;
+    }
+    E.saving=false;
+    S.em=S.em||{};(S.em[cid]||(S.em[cid]={}))[eid]=row;E.dirty=false;
+    if(notes.length&&!ui.noNotif){try{chk(await sb.from('notifications').insert(notes));}catch(ne){console.error(ne);toast('Marks saved, but the teacher could not be notified.');}}
+    if(ui.ee!==E)return;
+    render();window.scrollTo(0,0);var rc=document.getElementById('eeResult');if(rc)rc.focus({preventScroll:true});
+    var rr=exResult(c,row,passOf(ex));toast('Saved. '+rr.pass+' passed, '+rr.fail+' failed, '+rr.abs+' absent'+(rr.none?', '+rr.none+' not entered':'')+'.'+(notes.length?' '+notes.map(function(n){return teacherLabel(n.recipient);}).join(' and ')+' will be notified of '+notes[0].details.changes.length+' change'+(notes[0].details.changes.length===1?'':'s')+'.':''));
+  });
+}
+/* ---------- notifications: the registrar changed marks a teacher had submitted ---------- */
+function marksChangeNotes(c,ex,prev,row){
+  if(!prev)return [];
+  var changes=[];
+  c.students.forEach(function(st){var a=prev.marks[st.id],b=row.marks[st.id];a=a==null?'':a;b=b==null?'':b;if(String(a)!==String(b))changes.push({roll:st.roll,name:st.name||'',from:a,to:b});});
+  var totCh=prev.total!==row.total;
+  if(!changes.length&&!totCh)return [];
+  var to={};[prev.by,currentTeacher(c,todayISO())].forEach(function(e){e=String(e||'').trim().toLowerCase();if(e&&e!==ui.email)to[e]=1;});
+  var title=ex.name+' · '+(c.subject||'Register')+' · '+secLabel(c.name);
+  return Object.keys(to).map(function(r){return {recipient:r,kind:'marks_changed',title:title,created_by:ui.email,
+    details:{exam_id:ex.id,exam:ex.name,class_id:c.id,cls:c.name,subject:c.subject||'',changes:changes,total_from:prev.total,total_to:row.total}};});
+}
+function unreadNotifs(){return (S.notifs||[]).filter(function(n){return !n.read_at;}).length;}
+function markVal(v){return v===''||v==null?'blank':v==='A'?'Absent':String(v);}
+function viewNotifs(){
+  var h=topbar('Notifications','Changes made to your submitted marks',false),wait=loadingBody();
+  if(wait)return h+wait;
+  var list=S.notifs||[],fresh=ui.notifNew||{};
+  if(!list.length)return h+'<section class="empty"><h2>No notifications</h2><p class="muted">If the registrar changes marks you submitted, you will see exactly what changed here.</p></section>';
+  return h+'<div class="stack">'+list.map(function(n){
+    var d=n.details||{},ch=d.changes||[],when=n.created_at?fmtShort(n.created_at.slice(0,10))+' '+new Date(n.created_at).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}):'';
+    return '<section class="card notif'+(fresh[n.id]?' new':'')+'"><div class="row" style="justify-content:space-between;align-items:baseline"><h3 style="margin:0">'+(fresh[n.id]?'<span class="chip A">New</span> ':'')+esc(n.title)+'</h3><span class="hint">'+esc(when)+'</span></div>'+
+      '<p class="hint" style="margin:4px 0 8px">'+esc(teacherLabel(n.created_by||''))+' changed '+(ch.length?ch.length+' student'+(ch.length===1?'&#39;s marks':'s&#39; marks'):'the marks')+(d.total_from!==d.total_to&&d.total_to?' · total marks '+esc(String(d.total_from))+' → '+esc(String(d.total_to)):'')+'.</p>'+
+      (ch.length?'<div class="tbl-wrap"><table><thead><tr><th>Roll</th><th>Student</th><th>Was</th><th>Now</th></tr></thead><tbody>'+ch.map(function(x){return '<tr><td class="mono">'+esc(x.roll)+'</td><td class="nm">'+esc(x.name)+'</td><td class="mono"><s>'+esc(markVal(x.from))+'</s></td><td class="mono"><b>'+esc(markVal(x.to))+'</b></td></tr>';}).join('')+'</tbody></table></div>':'')+
+      (d.class_id&&d.exam_id&&S.classes[d.class_id]&&examById(d.exam_id)?'<div class="row" style="margin-top:8px"><button class="btn small" data-act="notifopen" data-cid="'+esc(d.class_id)+'" data-eid="'+esc(d.exam_id)+'">Open the marks</button></div>':'')+'</section>';
+  }).join('')+'</div>';
+}
+/* Opening Notifications marks everything as read; the ones that were unread stay highlighted this time. */
+function openNotifs(){
+  var now=new Date().toISOString(),fresh={},any=false;
+  (S.notifs||[]).forEach(function(n){if(!n.read_at){fresh[n.id]=1;n.read_at=now;any=true;}});
+  ui.notifNew=fresh;
+  if(any)run(async function(){chk(await sb.from('notifications').update({read_at:now}).eq('recipient',ui.email).is('read_at',null));});
+}
+/* Teachers only load their own registers. For a report, fetch the student's whole class from
+   student_report_data (year + roll) and keep it apart from their own classes (ext). */
+function rptKey(y,r){return y+'|'+rkey(r);}
+function rptNeeds(year,roll){return !ui.admin&&!!roll&&!(ui.rptLoaded||{})[rptKey(year,roll)];}
+function rptLoad(year,roll){
+  if(ui.rptBusy)return;ui.rptBusy=true;ui.rptErr='';
+  sb.rpc('student_report_data',{p_year:year,p_roll:String(roll).trim()}).then(function(r){
+    ui.rptBusy=false;ui.rptLoaded=ui.rptLoaded||{};
+    if(r.error){console.error(r.error);ui.rptErr=/student_report_data|PGRST202/.test((r.error.code||'')+' '+(r.error.message||''))?'Student reports are not switched on yet.':'Could not load the report. Check your connection and try again.';render();return;}
+    ui.rptLoaded[rptKey(year,roll)]=1;if(r.data&&r.data.found)rptMerge(r.data,year);render();
+  },function(e){console.error(e);ui.rptBusy=false;ui.rptErr='Could not load the report. Check your connection and try again.';render();});
+}
+function rptMerge(d,year){
+  var add={};
+  (d.classes||[]).forEach(function(c){if(S.classes[c.id])return;add[c.id]=1;
+    S.classes[c.id]={id:c.id,name:c.name,subject:c.subject||'',threshold:c.threshold,leaveAsPresent:false,nextIdx:0,students:[],assign:[],createdAt:Date.parse(c.created_at)||0,archived:false,ext:true};});
+  (d.students||[]).forEach(function(s){if(add[s.class_id])S.classes[s.class_id].students.push({id:s.id,idx:s.idx,roll:s.roll,name:s.name||'',shift:s.shift==='Evening'?'Evening':'Morning',pp:0,ph:0});});
+  Object.keys(add).forEach(function(k){S.classes[k].students.sort(function(a,b){return a.idx-b.idx;});});
+  S.em=S.em||{};(d.exam_marks||[]).forEach(function(r){var m=S.em[r.class_id]||(S.em[r.class_id]={});if(!m[r.exam_id])m[r.exam_id]={total:r.total||100,marks:r.marks||{},by:r.updated_by||'',at:r.updated_at||''};});
+  S.mt=S.mt||{};(d.monthly_totals||[]).forEach(function(r){var m=S.mt[r.class_id]||(S.mt[r.class_id]={});if(!m[r.month])m[r.month]={delivered:r.delivered||0,att:r.attended||{},by:'',at:''};});
+  (d.students||[]).forEach(function(s){ui.rptLoaded[rptKey(year,s.roll)]=1;});
+}
+/* Shown instead of a report while a teacher's lookup is loading (or failed). */
+function rptWait(year,roll){
+  if(!rptNeeds(year,roll))return '';
+  if(ui.rptErr)return '<section class="empty"><p class="warn">'+esc(ui.rptErr)+'</p></section>';
+  rptLoad(year,roll);return '<p class="muted">Loading the report for roll '+esc(roll)+'…</p>';
+}
+/* ---------- exam student report: marks per subject, compared with the section and the other sections of the class ---------- */
+function subjKey(s){return String(s||'').trim().toLowerCase();}
+function avgOf(a){return a.length?a.reduce(function(x,y){return x+y;},0)/a.length:null;}
+function rankOf(list,v){if(v==null)return null;return 1+list.filter(function(x){return x!=null&&x>v+1e-9;}).length;}
+function pct1(v){return v==null?'–':(Math.round(v*10)/10)+'%';}
+function numCmp(a,b){return a.localeCompare(b,undefined,{numeric:true});}
+/* One section's results. Absent counts as 0 in a student's overall %, but is left out of subject averages. */
+function secResults(head,sec,ex){
+  var regs=regsOfR(head,sec).slice().sort(function(a,b){return (a.createdAt||0)-(b.createdAt||0)||(a.subject||'').localeCompare(b.subject||'');});
+  var subjects=regs.map(function(c){return {key:subjKey(c.subject),name:c.subject||'Register',c:c,e:emOf(c.id,ex.id)};});
+  var rolls={},order=[];
+  subjects.forEach(function(s){s.c.students.forEach(function(st){
+    var k=rkey(st.roll);if(!k)return;
+    var r=rolls[k]||(rolls[k]={roll:st.roll,name:'',shift:st.shift||'Morning',subj:{},got:0,max:0});if(order.indexOf(k)<0)order.push(k);
+    if(!r.name&&st.name)r.name=st.name;
+    var v=s.e?s.e.marks[st.id]:null;if(v==null||v==='')return;
+    r.subj[s.key]={v:v,total:s.e.total,pct:typeof v==='number'?v/s.e.total*100:null};
+    r.max+=s.e.total;if(typeof v==='number')r.got+=v;
+  });});
+  order.sort(function(a,b){return numCmp(rolls[a].roll,rolls[b].roll);});
+  order.forEach(function(k){var r=rolls[k];r.pct=r.max?r.got/r.max*100:null;});
+  subjects.forEach(function(s){
+    s.pcts=order.map(function(k){var x=rolls[k].subj[s.key];return x?x.pct:null;}).filter(function(x){return x!=null;});
+    s.avg=avgOf(s.pcts);s.top=s.pcts.length?Math.max.apply(null,s.pcts):null;
+  });
+  var ov=order.map(function(k){return rolls[k].pct;}).filter(function(x){return x!=null;});
+  return {head:head,sec:sec,subjects:subjects,rolls:rolls,order:order,overall:ov,avg:avgOf(ov)};
+}
+function classResults(head,ex){
+  var secs=regsOfR(head).map(function(c){return splitName(c.name).sec;}).filter(function(s,i,a){return a.indexOf(s)===i;}).sort(numCmp);
+  var list=secs.map(function(s){return secResults(head,s,ex);}),subj={},subOrder=[],all=[];
+  list.forEach(function(R){R.subjects.forEach(function(s){if(!subj[s.key]){subj[s.key]={name:s.name,pcts:[]};subOrder.push(s.key);}subj[s.key].pcts=subj[s.key].pcts.concat(s.pcts);});all=all.concat(R.overall);});
+  subOrder.forEach(function(k){subj[k].avg=avgOf(subj[k].pcts);});
+  return {secs:list,subj:subj,subOrder:subOrder,overall:all,avg:avgOf(all)};
+}
+/* The report is found by year + roll number alone: a roll number belongs to one section per year. */
+function erFind(year,roll){
+  var secs=Object.keys(rollSections(year)[rkey(roll)]||{}).sort(numCmp);
+  if(!secs.length)return null;var sp=splitName(secs[0]);
+  return {head:sp.head,sec:sp.sec,others:secs.slice(1)};
+}
+var ER_STEPS=[];for(var _v=0;_v<=100;_v+=5)ER_STEPS.push(_v);
+var ER_GRID=ER_STEPS.filter(function(v){return v>0&&v<100;}).map(function(v){return '<span class="er-grid'+(v%10?' minor':'')+'" style="left:'+v+'%"></span>';}).join('');
+function erChart(R,C,r){
+  var rows=R.subjects.map(function(s){var x=r.subj[s.key],cs=C.subj[s.key];return {name:s.name,me:x?x.pct:null,ab:x&&x.v==='A',sec:s.avg,cls:cs?cs.avg:null};});
+  var pos=function(v){return Math.max(0,Math.min(100,v));};
+  return '<section class="card"><h3>Compared with the section and the class</h3>'+
+    '<div class="erlegend" aria-hidden="true"><span><i class="m-me"></i>'+esc(r.name||'Roll '+r.roll)+'</span><span><i class="m-sec"></i>Section average</span><span><i class="m-cls"></i>Class average</span></div>'+
+    '<div class="erchart" role="img" aria-label="Marks in each subject compared with section and class averages. The table above has the same numbers.">'+rows.map(function(x){
+      return '<div class="er-row"><span class="er-name">'+esc(x.name)+'</span><span class="er-track">'+ER_GRID+
+        (x.cls!=null?'<span class="m-cls" style="left:'+pos(x.cls)+'%" title="Class average: '+pct1(x.cls)+'"></span>':'')+
+        (x.sec!=null?'<span class="m-sec" style="left:'+pos(x.sec)+'%" title="Section average: '+pct1(x.sec)+'"></span>':'')+
+        (x.me!=null?'<span class="m-me" style="left:'+pos(x.me)+'%" title="'+esc(x.name)+': '+pct1(x.me)+'"></span>':'')+
+        '</span><span class="er-val mono">'+(x.ab?'Absent':pct1(x.me))+'</span></div>';
+    }).join('')+'<div class="er-row er-axis"><span></span><span class="er-track">'+ER_STEPS.map(function(v){return '<span class="'+(v%10?'odd':'')+'" style="left:'+v+'%">'+v+'</span>';}).join('')+'</span><span class="er-val hint">%</span></div></div></section>';
+}
+function viewExamReport(){
+  var wait=loadingBody();
+  var h=topbar('Exam report','Choose the exam, year and roll number',false);
+  if(wait)return h+wait;
+  if(ui.noExams)return h+examMissing(isMgr());
+  var exs=(S.exams||[]).slice().reverse();
+  if(!exs.length)return h+'<section class="empty"><h2>No exams yet</h2><p class="muted">'+(isMgr()?'Add an exam in Exams, for example December Test. Its reports appear here once teachers enter marks.':'Reports appear here once the registrar adds an exam and teachers enter marks.')+'</p>'+(isMgr()?'<div class="row"><button class="btn primary" data-act="nav" data-v="exams">Go to Exams</button></div>':'')+'</section>';
+  var ex=examById(ui.erEx)||exs[0];ui.erEx=ex.id;
+  h+='<section class="card noprint" style="margin-bottom:12px"><label class="lbl">Exam<select class="field" id="erEx">'+exs.map(function(x){return '<option value="'+esc(x.id)+'"'+(x.id===ex.id?' selected':'')+'>'+esc(x.name)+'</option>';}).join('')+'</select></label></section>';
+  var E=ui.er||(ui.er={year:YEARS[0],q:'',roll:''});if(YEARS.indexOf(E.year)<0)E.year=YEARS[0];
+  var rw=E.roll?rptWait(E.year,E.roll):'';
+  var found=E.roll&&!rw?erFind(E.year,E.roll):null;
+  h+='<div class="stack"><section class="card noprint">'+
+    '<div class="lbl">Year<div class="seg" role="group" aria-label="Year">'+YEARS.map(function(y){return '<button type="button" data-act="eryear" data-v="'+y+'" aria-pressed="'+(E.year===y)+'">'+y+'</button>';}).join('')+'</div></div>'+
+    '<div class="row" style="align-items:flex-end;margin-top:10px"><label class="lbl" style="flex:1;min-width:160px">Roll number<input class="field mono" id="erQ" value="'+esc(E.q)+'" placeholder="e.g. 1200" autocomplete="off" inputmode="numeric"></label>'+
+    '<button class="btn primary" data-act="ergo">Show report</button></div>'+
+    (found?'<div class="row" style="margin-top:10px"><button class="btn" data-act="erstep" data-v="-1">‹ Previous roll</button><button class="btn" data-act="erstep" data-v="1">Next roll ›</button><button class="btn primary" data-act="erprint">🖨 Print report</button></div>':'')+
+    '</section>';
+  if(!E.roll)return h+'<section class="empty"><p class="muted">Choose the year and type a roll number to see that student&#39;s '+esc(ex.name)+' report.</p></section></div>';
+  if(rw)return h+rw+'</div>';
+  if(!found)return h+'<section class="empty"><h2>Roll number '+esc(E.roll)+' not found</h2><p class="muted">No student has roll number '+esc(E.roll)+' in '+esc(E.year)+'. Check the number, or try the other year.</p></section></div>';
+  E.head=found.head;E.sec=found.sec;
+  if(found.others.length)h+='<p class="hint warn" role="status">Roll '+esc(E.roll)+' is also in '+esc(found.others.map(secLabel).join(', '))+'. Showing '+esc(secLabel(E.head+(E.sec?' · '+E.sec:'')))+'. Fix this under Classes → Students in more than one section.</p>';
+  var R=secResults(E.head,E.sec,ex),C=classResults(E.head,ex);
+  var r=R.rolls[rkey(E.roll)],secRank=rankOf(R.overall,r.pct),clsRank=rankOf(C.overall,r.pct),entered=R.subjects.some(function(s){return s.e;});
+  h+='<section class="card report"><p class="hint" style="margin:0">'+esc(ex.name)+' · result</p><h2 style="margin:4px 0 2px">'+esc(r.name||'Roll '+r.roll)+'</h2>'+
+    '<p class="hint" style="margin:0 0 12px">Roll '+esc(r.roll)+' · '+esc(E.head)+(E.sec?' · '+esc(E.sec):'')+' · <b>'+esc(r.shift)+'</b></p>';
+  if(!entered)return h+'<p class="muted">No marks are entered for '+esc(E.sec||E.head)+' in '+esc(ex.name)+' yet.</p></section></div>';
+  h+='<div class="tally tiles"><div><b>'+pct1(r.pct)+'</b><small>'+(r.max?(Math.round(r.got*100)/100)+' of '+r.max+' marks':'Overall')+'</small></div>'+
+    '<div><b>'+(secRank?secRank+'<span class="of">/'+R.overall.length+'</span>':'–')+'</b><small>Position in section</small></div>'+
+    '<div><b>'+(clsRank?clsRank+'<span class="of">/'+C.overall.length+'</span>':'–')+'</b><small>Position in class</small></div>'+
+    '<div><b>'+pct1(R.avg)+'</b><small>Section average</small></div></div>';
+  h+='<div class="tbl-wrap" style="margin-top:12px"><table><thead><tr><th>Subject</th><th>Marks</th><th>%</th><th>Section avg</th><th>Section highest</th><th>Position in section</th><th>Class avg</th></tr></thead><tbody>'+R.subjects.map(function(s){
+    var x=r.subj[s.key],cs=C.subj[s.key];
+    var mk=!s.e?'<span class="muted">Not entered</span>':!x?'–':x.v==='A'?'<b class="short">Absent</b>':esc(String(x.v))+' / '+x.total;
+    var below=x&&x.pct!=null&&s.avg!=null&&x.pct<s.avg;
+    return '<tr><td>'+esc(s.name)+'</td><td class="mono">'+mk+'</td><td class="mono">'+(x&&x.pct!=null?'<b'+(below?' class="short"':'')+'>'+pct1(x.pct)+'</b>':'–')+'</td><td class="mono">'+pct1(s.avg)+'</td><td class="mono">'+pct1(s.top)+'</td><td class="mono">'+(x&&x.pct!=null?rankOf(s.pcts,x.pct)+' / '+s.pcts.length:'–')+'</td><td class="mono">'+pct1(cs?cs.avg:null)+'</td></tr>';
+  }).join('')+'<tr class="total"><td><b>Overall</b></td><td class="mono"><b>'+(r.max?(Math.round(r.got*100)/100)+' / '+r.max:'–')+'</b></td><td class="mono"><b>'+pct1(r.pct)+'</b></td><td class="mono">'+pct1(R.avg)+'</td><td class="mono">'+pct1(R.overall.length?Math.max.apply(null,R.overall):null)+'</td><td class="mono">'+(secRank?secRank+' / '+R.overall.length:'–')+'</td><td class="mono">'+pct1(C.avg)+'</td></tr></tbody></table></div>'+
+    '<p class="hint">A subject % in red is below the section average. An absent subject counts as 0 in the overall %.</p></section>';
+  h+=erChart(R,C,r);
+  /* every section of this class, side by side */
+  h+='<section class="card"><h3>All sections of '+esc(E.head)+'</h3><p class="hint">Average % in each subject. This student&#39;s section is highlighted.</p><div class="tbl-wrap"><table><thead><tr><th>Section</th>'+C.subOrder.map(function(k){return '<th>'+esc(C.subj[k].name)+'</th>';}).join('')+'<th>Overall</th><th>Students</th></tr></thead><tbody>'+
+    C.secs.map(function(S2){var me=S2.sec===E.sec,by={};S2.subjects.forEach(function(s){by[s.key]=s;});
+      return '<tr'+(me?' class="hl"':'')+'><td>'+(me?'<b>':'')+esc(S2.sec||E.head)+(me?'</b>':'')+'</td>'+C.subOrder.map(function(k){return '<td class="mono">'+(by[k]?pct1(by[k].avg):'<span class="muted">n/a</span>')+'</td>';}).join('')+'<td class="mono"><b>'+pct1(S2.avg)+'</b></td><td class="mono">'+S2.order.length+'</td></tr>';
+    }).join('')+'<tr class="total"><td><b>Whole class</b></td>'+C.subOrder.map(function(k){return '<td class="mono">'+pct1(C.subj[k].avg)+'</td>';}).join('')+'<td class="mono"><b>'+pct1(C.avg)+'</b></td><td class="mono">'+C.secs.reduce(function(n,S2){return n+S2.order.length;},0)+'</td></tr></tbody></table></div></section>';
+  return h+'<div class="row noprint printbar"><button class="btn primary" data-act="erprint">🖨 Print report</button></div></div>';
+}
+/* Previous / next roll number within the student's section. */
+function erStep(d){
+  var ex=examById(ui.erEx),E=ui.er;if(!ex||!E||!E.roll)return;var f=erFind(E.year,E.roll);if(!f)return;
+  var R=secResults(f.head,f.sec,ex),i=R.order.indexOf(rkey(E.roll))+d;
+  if(i<0||i>=R.order.length){toast(d<0?'This is the first roll number in the section.':'This is the last roll number in the section.');return;}
+  E.roll=R.rolls[R.order[i]].roll;E.q=E.roll;render();
+}
+function erGo(){var E=ui.er;if(!E)return;ui.rptErr='';var q=String(E.q||'').trim();if(!q){toast('Type a roll number.');var el=document.getElementById('erQ');if(el)el.focus();return;}E.roll=q;render();}
+/* ---------- student attendance report: by year + roll number, each subject by month, compared with the section ---------- */
+function arData(head,sec){
+  var regs=regsOfR(head,sec).slice().sort(function(a,b){return (a.createdAt||0)-(b.createdAt||0)||(a.subject||'').localeCompare(b.subject||'');});
+  var months={};regs.forEach(function(c){Object.keys((S.mt&&S.mt[c.id])||{}).forEach(function(m){months[m]=1;});});
+  return {regs:regs,months:Object.keys(months).sort(),thr:regs.length&&regs[0].threshold!=null?regs[0].threshold:75};
+}
+/* One student's totals in one register over the chosen months. */
+function arTotals(c,roll,months){
+  var st=c.students.filter(function(s){return rkey(s.roll)===rkey(roll);})[0],D=0,P=0,by={};
+  if(!st)return null;
+  months.forEach(function(m){var e=mtOf(c.id,m),v=e?e.att[st.id]:null;if(v==null||v==='')return;by[m]={d:e.delivered,p:+v};D+=e.delivered;P+=+v;});
+  return {D:D,P:P,pct:D?P/D*100:null,by:by};
+}
+function arSectionAvg(c,months){
+  var ps=[];c.students.forEach(function(s){var t=arTotals(c,s.roll,months);if(t&&t.pct!=null)ps.push(t.pct);});return avgOf(ps);
+}
+function viewAttReport(){
+  var wait=loadingBody();
+  if(attHidden()){ui.view='home';return viewMain();}
+  var h=topbar('Attendance report','Choose the year and roll number',false);
+  if(wait)return h+wait;
+  if(ui.noMonthly)return h+'<section class="empty"><h2>Attendance months are not available yet</h2></section>';
+  var A=ui.ar||(ui.ar={year:YEARS[0],q:'',roll:'',m:'all'});if(YEARS.indexOf(A.year)<0)A.year=YEARS[0];
+  var rw=A.roll?rptWait(A.year,A.roll):'';
+  var found=A.roll&&!rw?erFind(A.year,A.roll):null,D=found?arData(found.head,found.sec):null;
+  if(D&&A.m!=='all'&&D.months.indexOf(A.m)<0)A.m='all';
+  h+='<div class="stack"><section class="card noprint">'+
+    '<div class="lbl">Year<div class="seg" role="group" aria-label="Year">'+YEARS.map(function(y){return '<button type="button" data-act="aryear" data-v="'+y+'" aria-pressed="'+(A.year===y)+'">'+y+'</button>';}).join('')+'</div></div>'+
+    '<div class="row" style="align-items:flex-end;margin-top:10px"><label class="lbl" style="flex:1;min-width:160px">Roll number<input class="field mono" id="arQ" value="'+esc(A.q)+'" placeholder="e.g. 1200" autocomplete="off" inputmode="numeric"></label>'+
+    (D&&D.months.length?'<label class="lbl" style="flex:1;min-width:160px">Period<select class="field" id="arM"><option value="all">Whole session</option>'+D.months.map(function(m){return '<option value="'+m+'"'+(A.m===m?' selected':'')+'>'+esc(fmtMonth(m))+'</option>';}).join('')+'</select></label>':'')+
+    '<button class="btn primary" data-act="argo">Show report</button></div>'+
+    (found?'<div class="row" style="margin-top:10px"><button class="btn" data-act="arstep" data-v="-1">‹ Previous roll</button><button class="btn" data-act="arstep" data-v="1">Next roll ›</button><button class="btn primary" data-act="erprint">🖨 Print report</button></div>':'')+
+    '</section>';
+  if(!A.roll)return h+'<section class="empty"><p class="muted">Choose the year and type a roll number to see that student&#39;s attendance.</p></section></div>';
+  if(rw)return h+rw+'</div>';
+  if(!found)return h+'<section class="empty"><h2>Roll number '+esc(A.roll)+' not found</h2><p class="muted">No student has roll number '+esc(A.roll)+' in '+esc(A.year)+'. Check the number, or try the other year.</p></section></div>';
+  if(found.others.length)h+='<p class="hint warn" role="status">Roll '+esc(A.roll)+' is also in '+esc(found.others.map(secLabel).join(', '))+'. Fix this under Classes → Students in more than one section.</p>';
+  var months=A.m==='all'?D.months:[A.m],name='',shift='Morning';
+  D.regs.forEach(function(c){c.students.forEach(function(s){if(rkey(s.roll)===rkey(A.roll)){if(!name&&s.name)name=s.name;if(s.shift==='Evening')shift='Evening';}});});
+  var rows=D.regs.map(function(c){return {c:c,t:arTotals(c,A.roll,months),avg:arSectionAvg(c,months)};});
+  var TD=0,TP=0;rows.forEach(function(r){if(r.t){TD+=r.t.D;TP+=r.t.P;}});
+  var pct=TD?TP/TD*100:null,short=pct!=null&&pct<D.thr;
+  var period=A.m==='all'?'Whole session'+(D.months.length?' ('+fmtMonthShort(D.months[0])+' – '+fmtMonthShort(D.months[D.months.length-1])+')':''):fmtMonth(A.m);
+  h+='<section class="card report"><p class="hint" style="margin:0">Attendance · '+esc(period)+'</p><h2 style="margin:4px 0 2px">'+esc(name||'Roll '+A.roll)+'</h2>'+
+    '<p class="hint" style="margin:0 0 12px">Roll '+esc(A.roll)+' · '+esc(found.head)+(found.sec?' · '+esc(found.sec):'')+' · <b>'+esc(shift)+'</b></p>';
+  if(!TD)return h+'<p class="muted">No attendance is entered for this student'+(A.m==='all'?'':' in '+esc(fmtMonth(A.m)))+' yet.</p></section></div>';
+  h+='<div class="tally tiles"><div><b'+(short?' class="short"':'')+'>'+pct1(pct)+'</b><small>Overall attendance</small></div><div><b>'+TP+'<span class="of">/'+TD+'</span></b><small>Lectures attended</small></div><div><b>'+(TD-TP)+'</b><small>Lectures missed</small></div><div><b class="'+(short?'short':'done')+'">'+(short?'Short':'OK')+'</b><small>Minimum '+D.thr+'%</small></div></div>';
+  if(short)h+='<p class="hint warn" style="margin-top:10px"><b>Below the minimum attendance of '+D.thr+'%.</b></p>';
+  h+='<div class="tbl-wrap" style="margin-top:12px"><table><thead><tr><th>Subject</th><th>Delivered</th><th>Attended</th><th>%</th><th>Section avg</th></tr></thead><tbody>'+rows.map(function(r){
+    var t=r.t,low=t&&t.pct!=null&&t.pct<D.thr;
+    return '<tr><td>'+esc(r.c.subject||'Register')+'</td><td class="mono">'+(t&&t.D?t.D:'–')+'</td><td class="mono">'+(t&&t.D?t.P:'–')+'</td><td class="mono">'+(t&&t.pct!=null?'<b'+(low?' class="short"':'')+'>'+pct1(t.pct)+'</b>':'<span class="muted">Not entered</span>')+'</td><td class="mono">'+pct1(r.avg)+'</td></tr>';
+  }).join('')+'<tr class="total"><td><b>Overall</b></td><td class="mono"><b>'+TD+'</b></td><td class="mono"><b>'+TP+'</b></td><td class="mono"><b'+(short?' class="short"':'')+'>'+pct1(pct)+'</b></td><td></td></tr></tbody></table></div>'+
+    '<p class="hint">A % in red is below the minimum of '+D.thr+'%.</p></section>';
+  if(A.m==='all'&&D.months.length>1){
+    h+='<section class="card"><h3>Month by month</h3><p class="hint">Lectures attended out of delivered.</p><div class="tbl-wrap"><table><thead><tr><th>Subject</th>'+D.months.map(function(m){return '<th>'+esc(fmtMonthShort(m))+'</th>';}).join('')+'</tr></thead><tbody>'+rows.map(function(r){
+      return '<tr><td>'+esc(r.c.subject||'Register')+'</td>'+D.months.map(function(m){var x=r.t&&r.t.by[m];if(!x)return '<td class="mono muted">–</td>';var p=x.d?x.p/x.d*100:null;return '<td class="mono"'+(p!=null&&p<D.thr?' style="color:var(--ai)"':'')+' title="'+pct1(p)+'">'+x.p+'/'+x.d+'</td>';}).join('')+'</tr>';
+    }).join('')+'<tr class="total"><td><b>All subjects</b></td>'+D.months.map(function(m){var d=0,p=0;rows.forEach(function(r){var x=r.t&&r.t.by[m];if(x){d+=x.d;p+=x.p;}});return '<td class="mono"><b>'+(d?pct1(p/d*100):'–')+'</b></td>';}).join('')+'</tr></tbody></table></div></section>';
+  }
+  return h+'<div class="row noprint printbar"><button class="btn primary" data-act="erprint">🖨 Print report</button></div></div>';
+}
+function arStep(d){
+  var A=ui.ar;if(!A||!A.roll)return;var f=erFind(A.year,A.roll);if(!f)return;
+  var rolls=[],seen={};regsOfR(f.head,f.sec).forEach(function(c){c.students.forEach(function(s){var k=rkey(s.roll);if(k&&!seen[k]){seen[k]=1;rolls.push(s.roll);}});});
+  rolls.sort(numCmp);var i=rolls.map(rkey).indexOf(rkey(A.roll))+d;
+  if(i<0||i>=rolls.length){toast(d<0?'This is the first roll number in the section.':'This is the last roll number in the section.');return;}
+  A.roll=rolls[i];A.q=A.roll;render();
+}
+function arGo(){var A=ui.ar;if(!A)return;ui.rptErr='';var q=String(A.q||'').trim();if(!q){toast('Type a roll number.');var el=document.getElementById('arQ');if(el)el.focus();return;}A.roll=q;render();}
+/* Excel: a summary sheet plus one sheet per section with each student's marks in every subject. */
+function exportExam(eid){
+  var ex=examById(eid);if(!ex)return;var groups={},order=[];
+  classList().forEach(function(c){var p=splitName(c.name),k=p.head+'|'+p.sec;if(!groups[k]){groups[k]={head:p.head,sec:p.sec,regs:[]};order.push(k);}groups[k].regs.push(c);});
+  if(!order.length){toast('No classes to export.');return;}
+  order.sort(function(a,b){return a.localeCompare(b,undefined,{numeric:true});});
+  var wb=XLSX.utils.book_new(),used={summary:1},sum=[[ex.name+' · marks'],[],['Class','Section','Students','Subjects','Subjects not entered','Average %']],sheets=[],any=false;
+  order.forEach(function(k){
+    var g=groups[k],regs=g.regs.slice().sort(function(a,b){return (a.createdAt||0)-(b.createdAt||0)||(a.subject||'').localeCompare(b.subject||'');});
+    var rolls=[],names={},seen={};
+    regs.forEach(function(c){c.students.forEach(function(st){if(!seen[st.roll]){seen[st.roll]=1;rolls.push(st.roll);}if(st.name&&!names[st.roll])names[st.roll]=st.name;});});
+    var ents=regs.map(function(c){return emOf(c.id,eid);});if(ents.some(Boolean))any=true;
+    var head=['Roll','Name'].concat(regs.map(function(c,i){return (c.subject||'Register')+(ents[i]?' ('+ents[i].total+')':'');})).concat(['Obtained','Total','%']);
+    var rows=[[g.head+(g.sec?' · '+g.sec:'')+' · '+ex.name],head],SG=0,SM=0;
+    rolls.forEach(function(roll){
+      var row=[roll,names[roll]||''],got=0,max=0;
+      regs.forEach(function(c,i){var st=c.students.filter(function(x){return x.roll===roll;})[0],e=ents[i],v=st&&e?e.marks[st.id]:null;
+        if(v==null){row.push('');return;}row.push(v);if(markNum(v)!=null){got+=v;max+=e.total;}else max+=e.total;});
+      row.push(max?Math.round(got*100)/100:'',max||'',max?Math.round(got/max*1000)/10:'');SG+=got;SM+=max;rows.push(row);
+    });
+    var ws=XLSX.utils.aoa_to_sheet(rows);ws['!cols']=[{wch:10},{wch:24}].concat(head.slice(2).map(function(){return {wch:14};}));
+    sheets.push([mxSheetName(g.head,g.sec,used),ws]);
+    sum.push([g.head,g.sec.replace(/^Section /,''),rolls.length,regs.length,ents.filter(function(x){return !x;}).length,SM?Math.round(SG/SM*1000)/10:'']);
+  });
+  var ss=XLSX.utils.aoa_to_sheet(sum);ss['!cols']=[{wch:34},{wch:10},{wch:10},{wch:10},{wch:18},{wch:12}];
+  XLSX.utils.book_append_sheet(wb,ss,'Summary');
+  sheets.forEach(function(p){XLSX.utils.book_append_sheet(wb,p[1],p[0]);});
+  XLSX.writeFile(wb,'GCS-'+(ex.name.replace(/[^\w\- ]+/g,'').trim().replace(/\s+/g,'-')||'exam')+'.xlsx');
+  toast(any?'Excel downloaded: '+ex.name+', '+order.length+' section'+(order.length===1?'':'s')+'.':'Excel downloaded, but no marks are entered for '+ex.name+' yet.');
+}
 function regMonthsView(c){
+  if(attHidden())return '<section class="empty"><h2>Attendance is turned off</h2><p class="muted">The registrar has turned off attendance for teachers for now.</p></section>';
   var months=Object.keys((S.mt&&S.mt[c.id])||{}).filter(monthVisible).sort();
   var open=openMonths().filter(function(m){return months.indexOf(m)<0;});
   var h='<div class="stack">';
   var btns=months.concat(open).filter(function(v,i,a){return a.indexOf(v)===i;}).sort();
-  if(btns.length)h+='<div class="row">'+btns.map(function(m){return '<button class="btn small" data-act="attopen" data-cid="'+esc(c.id)+'" data-m="'+m+'">'+(canEditMonth(c,m)?'Enter ':'View ')+esc(fmtMonth(m))+'</button>';}).join('')+'</div>';
+  if(btns.length&&!attHidden())h+='<div class="row">'+btns.map(function(m){return '<button class="btn small" data-act="attopen" data-cid="'+esc(c.id)+'" data-m="'+m+'">'+(canEditMonth(c,m)?'Enter ':'View ')+esc(fmtMonth(m))+'</button>';}).join('')+'</div>';
   if(!months.length||!c.students.length)return h+'<section class="empty"><h2>Nothing entered yet</h2><p class="muted">Open a month from Attendance and enter the totals. They appear here.</p></section></div>';
   var thr=c.threshold==null?75:c.threshold;
   h+='<div class="tbl-wrap"><table><thead><tr><th>Student</th>'+months.map(function(m){return '<th>'+esc(fmtMonthShort(m))+'</th>';}).join('')+'<th>Total</th></tr></thead><tbody>'+c.students.map(function(st){
@@ -251,7 +813,10 @@ function lockReason(c,date){
 }
 function cls(){return ui.view==='adminclass'?ui.admC:S.classes[ui.cid];}
 function isFuture(d){return d>todayISO();}
-function activeClasses(){return Object.keys(S.classes).map(function(k){return S.classes[k];}).filter(function(c){return !c.archived;});}
+function activeClasses(){return Object.keys(S.classes).map(function(k){return S.classes[k];}).filter(function(c){return !c.archived&&!c.ext;});}
+/* Reports also see classes loaded only for a teacher's student lookup (ext). */
+function reportClasses(){return Object.keys(S.classes).map(function(k){return S.classes[k];}).filter(function(c){return !c.archived;});}
+function regsOfR(head,sec){return reportClasses().filter(function(c){var s=splitName(c.name);return s.head===head&&(sec==null||s.sec===sec);});}
 function classList(){return activeClasses().filter(function(c){return isMgr()||!!ui.admin||ui.noAssign||(c.assign||[]).some(function(a){return a.email===ui.email;});}).sort(function(a,b){return (a.createdAt||0)-(b.createdAt||0);});}
 function dayOf(cid,date){return (S.att[cid]&&S.att[cid][date])||{};}
 function dayCounts(c,date){var m=dayOf(c.id,date),P=0,A=0,L=0;c.students.forEach(function(s){var v=m[s.id];if(v==='P')P++;else if(v==='A')A++;else if(v==='L')L++;});return {P:P,A:A,L:L,N:c.students.length,U:c.students.length-P-A-L};}
@@ -295,7 +860,7 @@ function flushDays(){
 }
 async function insertStudents(cid,list){
   for(var i=0;i<list.length;i+=400){
-    var rows=list.slice(i,i+400).map(function(s){return {id:s.id,class_id:cid,idx:s.idx,roll:s.roll,name:s.name||''};});
+    var rows=list.slice(i,i+400).map(function(s){return {id:s.id,class_id:cid,idx:s.idx,roll:s.roll,name:s.name||'',shift:s.shift==='Evening'?'Evening':'Morning'};});
     chk(await sb.from('students').insert(rows));
   }
 }
@@ -315,7 +880,7 @@ function dbAddStudents(c,list){
   });
 }
 function dbUpdateStudent(s){
-  run(async function(){chk(await sb.from('students').update({roll:s.roll,name:s.name||''}).eq('id',s.id));});
+  run(async function(){chk(await sb.from('students').update({roll:s.roll,name:s.name||'',shift:s.shift==='Evening'?'Evening':'Morning'}).eq('id',s.id));});
 }
 function dbDeleteStudent(id){
   run(async function(){chk(await sb.from('students').delete().eq('id',id));});
@@ -338,8 +903,13 @@ async function fetchAll(table,orders){
   return out;
 }
 async function loadAll(){
-  var res=await Promise.all([fetchAll('classes',['id']),fetchAll('students',['id']),fetchAll('attendance_days',['class_id','day']),fetchAll('class_teachers',['id']).catch(function(){return null;}),fetchAll('closed_months',['month']).catch(function(){return null;}),fetchAll('programs',['sort_no','name']).catch(function(){return null;}),fetchAll('attendance_months',['month']).catch(function(){return null;}),fetchAll('monthly_totals',['class_id','month']).catch(function(){return null;})]);
+  var res=await Promise.all([fetchAll('classes',['id']),fetchAll('students',['id']),fetchAll('attendance_days',['class_id','day']),fetchAll('class_teachers',['id']).catch(function(){return null;}),fetchAll('closed_months',['month']).catch(function(){return null;}),fetchAll('programs',['sort_no','name']).catch(function(){return null;}),fetchAll('attendance_months',['month']).catch(function(){return null;}),fetchAll('monthly_totals',['class_id','month']).catch(function(){return null;}),fetchAll('app_settings',['key']).catch(function(){return null;}),fetchAll('exams',['created_at']).catch(function(){return null;}),fetchAll('exam_marks',['class_id','exam_id']).catch(function(){return null;})]);
+  ui.noExams=(res[9]===null||res[10]===null);
+  var exams=(res[9]||[]).map(function(r){return {id:r.id,name:r.name,total:r.total_marks||100,pass:r.pass_pct==null?33:+r.pass_pct,open:!!r.open,created:r.created_at||''};}),em={};
+  (res[10]||[]).forEach(function(r){(em[r.class_id]||(em[r.class_id]={}))[r.exam_id]={total:r.total||100,marks:r.marks||{},by:r.updated_by||'',at:r.updated_at||''};});
   var next={classes:{},att:{},by:{},closed:{}};
+  ui.noSettings=(res[8]===null);
+  (res[8]||[]).forEach(function(r){if(r.key==='attendance_hidden')next.attHidden=r.value===true;});
   ui.noMonthly=(res[6]===null||res[7]===null);next.months={};next.mt={};
   (res[6]||[]).forEach(function(r){next.months[r.month]=!!r.open;});
   (res[7]||[]).forEach(function(r){(next.mt[r.class_id]||(next.mt[r.class_id]={}))[r.month]={delivered:r.delivered||0,att:r.attended||{},by:r.updated_by||'',at:r.updated_at||''};});
@@ -351,7 +921,7 @@ async function loadAll(){
     next.classes[c.id]={id:c.id,name:c.name,subject:c.subject||'',threshold:c.threshold,leaveAsPresent:!!c.leave_as_present,nextIdx:c.next_idx||0,students:[],assign:[],createdAt:Date.parse(c.created_at)||0,archived:!!c.archived_at};
   });
   (res[3]||[]).forEach(function(a){var c=next.classes[a.class_id];if(c)c.assign.push({id:a.id,email:a.teacher_email,from:a.from_day,to:a.to_day||null});});
-  res[1].forEach(function(s){var c=next.classes[s.class_id];if(c)c.students.push({id:s.id,idx:s.idx,roll:s.roll,name:s.name||'',pp:s.prior_present||0,ph:s.prior_held||0});});
+  res[1].forEach(function(s){var c=next.classes[s.class_id];if(c)c.students.push({id:s.id,idx:s.idx,roll:s.roll,name:s.name||'',shift:s.shift==='Evening'?'Evening':'Morning',pp:s.prior_present||0,ph:s.prior_held||0});});
   Object.keys(next.classes).forEach(function(k){next.classes[k].students.sort(function(a,b){return a.idx-b.idx;});});
   res[2].forEach(function(d){
     var c=next.classes[d.class_id];if(!c)return;
@@ -359,6 +929,9 @@ async function loadAll(){
     c.students.forEach(function(s){var ch=d.marks.charAt(s.idx);if(ch==='P'||ch==='A'||ch==='L')m[s.id]=ch;});
     if(Object.keys(m).length){(next.att[c.id]||(next.att[c.id]={}))[d.day]=m;if(d.marked_by)(next.by[c.id]||(next.by[c.id]={}))[d.day]=d.marked_by;}
   });
+  next.exams=exams;next.em=em;ui.rptLoaded={};ui.rptErr='';
+  var nr=await sb.from('notifications').select('*').eq('recipient',ui.email).order('created_at',{ascending:false}).limit(100);
+  ui.noNotif=!!nr.error;next.notifs=nr.data||[];
   S=next;
 }
 function startLoad(){
@@ -554,7 +1127,7 @@ function toggleMonth(){
   render();
 }
 function monthExportCard(){
-  if(!classList().length)return '';
+  if(attHidden()||!classList().length)return '';
   var ms=mxMonths();if(!ui.mx||ms.indexOf(ui.mx)<0)ui.mx=ms[0];
   return '<section class="card"><h3>Monthly attendance</h3><p class="hint">Excel file, one sheet per section: each student&#39;s lectures delivered, attended and % in every subject.'+(isMgr()?'':' Only your registers are included.')+'</p>'+
   '<div class="row"><label class="lbl" style="flex:1;min-width:160px"><span class="sr">Month</span><select class="field" id="mxSel">'+ms.map(function(m){return '<option value="'+m+'"'+(ui.mx===m?' selected':'')+'>'+esc(fmtMonth(m))+'</option>';}).join('')+'</select></label><button class="btn primary" data-act="mxdo">Download Excel</button></div>'+lockBlock()+'</section>';
@@ -600,7 +1173,7 @@ function exportMonth(){
   var ss=XLSX.utils.aoa_to_sheet(sum);ss['!cols']=[{wch:34},{wch:10},{wch:10},{wch:10},{wch:18},{wch:13},{wch:22}];
   XLSX.utils.book_append_sheet(wb,ss,'Summary');
   sheets.forEach(function(p){XLSX.utils.book_append_sheet(wb,p[1],p[0]);});
-  XLSX.writeFile(wb,'Hazri-attendance-'+m+'.xlsx');
+  XLSX.writeFile(wb,'GCS-attendance-'+m+'.xlsx');
   toast(anyMarked?'Excel downloaded: '+order.length+' section'+(order.length===1?'':'s')+', '+mName+'.':'Excel downloaded, but nothing is entered for '+mName+' yet.');
 }
 function exportCsv(){
@@ -668,7 +1241,7 @@ function topbar(title,sub,back){
     '<span class="save'+(ui.save==='error'?' err':'')+'" id="saveState" aria-live="polite">'+saveText()+'</span></header>';
 }
 function viewSignIn(){
-  return '<main class="signin"><div><h1>Hazri Register</h1><p class="muted" style="margin-top:6px">Class attendance for teachers.</p></div>'+
+  return '<main class="signin"><div><h1>GCS Register</h1><p class="muted" style="margin-top:6px">Class attendance for teachers.</p></div>'+
     '<form class="card" id="loginForm" autocomplete="on"><label class="lbl">Username<input class="field" id="loginEmail" type="email" inputmode="email" autocapitalize="off" autocomplete="username" placeholder="name@'+esc(DOMAIN)+'" value="'+esc(ui.loginEmail||'')+'" required></label>'+
     '<label class="lbl">Password<input class="field" id="loginPass" type="password" autocomplete="current-password" value="'+esc(ui.loginPass||'')+'" required></label>'+
     '<button class="btn primary" type="submit"'+(ui.signingIn?' disabled':'')+'>'+(ui.signingIn?'Signing in…':'Sign in')+'</button></form>'+
@@ -682,11 +1255,21 @@ var ICONS={
   classes:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v16"/>',
   teachers:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18.5 14.8c1.6.8 2.7 2.5 3 5.2"/>',
   assign:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5 1.6 0 3 .5 4.1 1.4"/><path d="M19 14v6M16 17h6"/>',
+  exams:'<path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M8.5 13h7M8.5 17h4.5"/>',
+  bell:'<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
+  attreport:'<circle cx="9" cy="7.5" r="3.5"/><path d="M2.5 21c.6-3.8 3.1-6 6.5-6 1.4 0 2.6.4 3.6 1"/><rect x="14" y="12" width="8" height="9" rx="1.5"/><path d="M14 15h8M16.5 17.8l1.2 1.2 2-2"/>',
+  report:'<circle cx="12" cy="7.5" r="3.5"/><path d="M5 21c.6-3.8 3.4-6 7-6s6.4 2.2 7 6"/><path d="M16.5 3.5l1.2 1.2 2.3-2.3"/>',
   reports:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   admins:'<path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>'
 };
 function navItems(){
-  var it=[{v:'home',label:'Dashboard'},{v:'att',label:'Attendance'},{v:'classes',label:isMgr()||ui.admin?'Classes':'My classes'}];
+  var it=[{v:'home',label:'Dashboard'}];
+  if(!attHidden())it.push({v:'att',label:'Attendance'});
+  it.push({v:'exams',label:'Exams'});
+  if(!ui.noNotif&&(!ui.admin||(S.notifs||[]).length))it.push({v:'notifs',label:'Notifications',icon:'bell',badge:unreadNotifs()});
+  it.push({v:'exreport',label:'Exam report',icon:'report'});
+  if(!attHidden())it.push({v:'attreport',label:'Attendance report',icon:'attreport'});
+  it.push({v:'classes',label:isMgr()||ui.admin?'Classes':'My classes'});
   if(ui.admin)it.push({v:'teachers',label:'Teachers'});
   if(isMgr())it.push({v:'assign',label:'Assign'});
   if(ui.admin)it.push({v:'admin',label:'Reports',icon:'reports'});
@@ -697,18 +1280,19 @@ function navSection(){
   var v=ui.view;
   if(v==='admin'||v==='adminclass')return 'admin';
   if(v==='attmonth'||v==='attentry')return 'att';
+  if(v==='exam'||v==='examentry')return 'exams';
   if(v==='class'||v==='new'||v==='newsec')return ui.lastTop||'classes';
   return v;
 }
 function viewNav(){
   var cur=navSection(),role=ui.admin?(ui.admin.super?'Super admin':ui.admin.manager?'Manager':'Admin'):'Teacher';
-  return '<nav class="nav" aria-label="Main menu"><div class="brand">Hazri Register</div>'+navItems().map(function(n){
-    return '<button data-act="nav" data-v="'+n.v+'"'+(cur===n.v?' aria-current="page"':'')+'><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICONS[n.icon||n.v]+'</svg><span>'+esc(n.label)+'</span></button>';
+  return '<nav class="nav" aria-label="Main menu"><div class="brand">GCS Register</div>'+navItems().map(function(n){
+    return '<button data-act="nav" data-v="'+n.v+'"'+(cur===n.v?' aria-current="page"':'')+'><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICONS[n.icon||n.v]+'</svg><span>'+esc(n.label)+'</span>'+(n.badge?'<span class="badge" aria-label="'+n.badge+' new">'+n.badge+'</span>':'')+'</button>';
   }).join('')+'<div class="who"><b>'+esc(role)+'</b><br>'+esc(ui.email)+'<br><button class="linkbtn" data-act="signout">Sign out</button></div></nav>';
 }
 
 /* ---------- dashboard ---------- */
-function statusChip(c,t){return mtChip(c,curMonth());}
+function statusChip(c,t){return attHidden()?'':mtChip(c,curMonth());}
 function classCard(c,t){
   var k=dayCounts(c,t);
   return '<li><button class="class-card" data-act="open" data-cid="'+esc(c.id)+'"><span class="cc-top"><span><span class="cc-name" dir="auto">'+esc(c.name)+'</span><br><span class="cc-sub">'+(c.subject?esc(c.subject)+' · ':'')+k.N+' students</span></span>'+statusChip(c,t)+'</span><span class="bar"><i class="P" style="flex:'+k.P+'"></i><i class="A" style="flex:'+k.A+'"></i><i class="L" style="flex:'+k.L+'"></i><i class="U" style="flex:'+k.U+'"></i></span></button></li>';
@@ -726,11 +1310,15 @@ function viewHome(){
   var groups={},students=0;list.forEach(function(c){if(!groups[c.name]){groups[c.name]=1;students+=c.students.length;}});
   var om=openMonths(),cm=curMonth(),done=mine.filter(function(c){return mtStatus(c,cm).state==='done';}).length;
   h+='<div class="stack">';
-  h+='<div class="tally tiles"><div><b>'+Object.keys(groups).length+'</b><small>Sections</small></div><div><b>'+list.length+'</b><small>Registers</small></div><div><b>'+students+'</b><small>Students</small></div><div><b>'+done+'<span class="of">/'+mine.length+'</span></b><small>'+esc(fmtMonthShort(cm))+' entered</small></div></div>';
+  var un=!ui.admin?unreadNotifs():0;
+  if(un)h+='<section class="card notif new" role="status"><h3 style="margin:0 0 4px">The registrar changed marks you submitted</h3><p class="hint" style="margin:0 0 8px">'+un+' new notification'+(un===1?'':'s')+'. See exactly which students&#39; marks changed.</p><button class="btn primary" data-act="nav" data-v="notifs">View notifications</button></section>';
+  h+='<div class="tally tiles"><div><b>'+Object.keys(groups).length+'</b><small>Sections</small></div><div><b>'+list.length+'</b><small>Registers</small></div><div><b>'+students+'</b><small>Students</small></div>'+(attHidden()?'':'<div><b>'+done+'<span class="of">/'+mine.length+'</span></b><small>'+esc(fmtMonthShort(cm))+' entered</small></div>')+'</div>';
   if(isMgr())h+='<div class="row"><button class="btn primary" data-act="nav" data-v="att">Attendance months</button><button class="btn" data-act="newclass">+ Add class</button><button class="btn" data-act="nav" data-v="admin">Reports</button></div>';
   if(!list.length){
     h+=isMgr()?'<section class="empty"><h2>Add your first class</h2><p class="muted">Choose the year, class and subjects, then add its sections. Add students and assign teachers from Classes.</p><div class="row"><button class="btn primary" data-act="newclass">Add a class</button></div></section>'
       :'<section class="empty"><h2>No classes assigned yet</h2><p class="muted">Your manager adds classes and assigns them to teachers. Once a class is assigned to you it appears here.</p></section>';
+  }else if(attHidden()){
+    /* Attendance is hidden from teachers: no month cards on the dashboard. */
   }else if(ui.noMonthly){
     h+='<section class="empty"><h2>No month is open yet</h2><p class="muted">'+(isMgr()?'Monthly attendance is being switched on for the college. Please check again shortly.':'The registrar opens a month when its attendance is due.')+'</p></section>';
   }else if(!om.length){
@@ -740,6 +1328,10 @@ function viewHome(){
       return '<li><button class="class-card" data-act="attmonth" data-m="'+m+'"><span class="cc-top"><span><span class="cc-name">'+esc(fmtMonth(m))+'</span><br><span class="cc-sub">'+(seesAllMonths()?'All registers':'Your subjects')+'</span></span></span>'+monthProgress(mine,m)+'</button></li>';
     }).join('')+'</ul></section>';
   }
+  var oe=list.length&&!ui.noExams?(S.exams||[]).filter(function(x){return x.open;}):[];
+  if(oe.length)h+='<section><h2 style="margin-bottom:10px">Exams open for marks</h2><ul class="classes">'+oe.map(function(ex){
+    return '<li><button class="class-card" data-act="exopen" data-id="'+esc(ex.id)+'"><span class="cc-top"><span><span class="cc-name">'+esc(ex.name)+'</span><br><span class="cc-sub">'+(seesAllMonths()?'All registers':'Your subjects')+'</span></span></span>'+exProgress(mine,ex)+'</button></li>';
+  }).join('')+'</ul></section>';
   return h+'</div><p class="hint signed">Signed in as '+esc(ui.email)+' · <button class="linkbtn" data-act="signout">Sign out</button></p>';
 }
 
@@ -748,17 +1340,21 @@ function splitName(n){var p=n.split(' · '),i=p.length>=3&&/^Section /.test(p[p.
 function viewClasses(){
   var t=todayISO(),h=topbar(isMgr()||ui.admin?'Classes':'My classes','Grouped by class and section',false),wait=loadingBody();
   if(wait)return h+wait;
-  var f=ui.cFilter||YEARS[0],list=classList().filter(function(c){return !f||c.name.indexOf(f)===0;});
-  h+='<div class="stack">'+monthExportCard()+(isMgr()?'<div class="row"><button class="btn primary" data-act="newclass">+ Add class</button>'+(ui.noPrograms?'':'<button class="btn" data-act="programs">Class names</button>')+'</div>':'')+'<div class="seg" role="group" aria-label="Year">'+[['First Year','First Year'],['Second Year','Second Year']].map(function(o){return '<button data-act="cfilter" data-v="'+o[0]+'" aria-pressed="'+(f===o[0])+'">'+o[1]+'</button>';}).join('')+'</div>';
+  var all=classList(),cnt={};YEARS.forEach(function(y){cnt[y]=all.filter(function(c){return c.name.indexOf(y)===0;}).length;});
+  /* Open on a year that has classes, unless the user picked one. */
+  if(!ui.cFilterSet&&!cnt[ui.cFilter||YEARS[0]]){var fy=YEARS.filter(function(y){return cnt[y];})[0];if(fy)ui.cFilter=fy;}
+  var f=ui.cFilter||YEARS[0],list=all.filter(function(c){return !f||c.name.indexOf(f)===0;});
+  h+='<nav class="yeartabs" aria-label="Year">'+YEARS.map(function(y){return '<button data-act="cfilter" data-v="'+y+'" aria-pressed="'+(f===y)+'"><span>'+y+'</span><span class="ycount">'+cnt[y]+' '+(isMgr()||ui.admin?'register':'subject')+(cnt[y]===1?'':'s')+'</span></button>';}).join('')+'</nav>';
+  h+='<div class="stack">'+monthExportCard()+(isMgr()?dupBlock():'')+(isMgr()?'<div class="row"><button class="btn primary" data-act="newclass">+ Add class</button>'+(ui.noPrograms?'':'<button class="btn" data-act="programs">Class names</button>')+'</div>':'');
   if(list.length)h+='<div class="row" style="justify-content:flex-end;gap:6px;margin-bottom:-6px"><button class="btn small" data-act="togall" data-v="1">Expand all</button><button class="btn small" data-act="togall" data-v="0">Collapse all</button></div>';
-  if(!list.length)return h+'<section class="empty"><p class="muted">'+(f?'No '+esc(f)+' classes yet.':'No classes yet.')+'</p></section>'+(isMgr()?deletedBlock():'')+'</div>';
+  if(!list.length)return h+'<section class="empty"><p class="muted">'+(f?'No '+esc(f)+' classes yet.':'No classes yet.')+'</p></section>'+'</div>';
   var heads={},order=[];
   list.forEach(function(c){var s=splitName(c.name);if(!heads[s.head]){heads[s.head]={};order.push(s.head);}(heads[s.head][s.sec]||(heads[s.head][s.sec]=[])).push(c);});
   order.sort();
   h+=order.map(function(hd){
     var secs=Object.keys(heads[hd]).sort(),mgr=isMgr(),E=ui.ce,dk='h|'+hd,nAll=regsOf(hd).length;
     var allRegs=[].concat.apply([],secs.map(function(s){return heads[hd][s];})),withT=allRegs.filter(function(c){return currentTeacher(c,t);}).length;
-    var forceH=(ui.as&&ui.as.head===hd)||(ui.ns&&ui.ns.head===hd)||(E&&E.head===hd)||(ui.mg&&ui.mg.head===hd)||(ui.ta&&allRegs.some(function(c){return c.id===ui.ta.cid;}));
+    var forceH=(ui.as&&ui.as.head===hd)||(ui.ns&&ui.ns.head===hd)||(E&&E.head===hd)||(ui.ta&&allRegs.some(function(c){return c.id===ui.ta.cid;}));
     var hOpen=forceH||isOpen('h|'+hd,true);
     var head=(E&&E.kind==='head'&&E.head===hd)?editHeadForm(E):
       '<div class="headrow"><button class="tog" data-act="tog" data-k="'+esc('h|'+hd)+'" aria-expanded="'+hOpen+'"><span class="chev" aria-hidden="true"></span><span><h2>'+esc(hd.indexOf(f+' · ')===0?hd.slice(f.length+3):hd)+'</h2>'+(hOpen?'':'<span class="hint">'+secs.filter(Boolean).length+' section'+(secs.filter(Boolean).length===1?'':'s')+' · '+allRegs.length+' registers · '+teachChip(withT,allRegs.length)+'</span>')+'</span></button>'+(mgr?'<span class="row" style="gap:6px"><button class="btn small primary icobtn" data-act="nsopen" data-h="'+esc(hd)+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3 7.5l9 4.5 9-4.5z"/><path d="M3 12l9 4.5 3-1.5"/><path d="M3 16.5 12 21l3-1.5"/><path d="M19 13v6M16 16h6"/></svg>Add section</button><button class="btn small" data-act="ceh" data-h="'+esc(hd)+'">Edit</button><button class="btn small danger'+(ui.cdel===dk?' armed':'')+'" data-act="cdel" data-k="'+esc(dk)+'">'+(ui.cdel===dk?'Tap again to delete '+nAll+' register'+(nAll===1?'':'s'):'Delete')+'</button></span>':'')+'</div>';
@@ -766,12 +1362,11 @@ function viewClasses(){
     if(!hOpen)return '<section class="cgroup">'+head+'</section>';
     return '<section class="cgroup">'+head+'<div class="stack" style="gap:10px">'+secs.map(function(sn){
       var cs=heads[hd][sn],n=cs[0].students.length,sk='s|'+hd+'|'+sn,nSec=regsOf(hd,sn).length,wt=cs.filter(function(c){return currentTeacher(c,t);}).length;
-      var sOpen=(ui.mg&&ui.mg.head===hd&&ui.mg.from===sn)||(ui.es&&ui.es.head===hd&&ui.es.sec===sn)||(ui.as&&ui.as.head===hd&&ui.as.sec===sn)||(ui.ta&&cs.some(function(c){return c.id===ui.ta.cid;}))||isOpen('s|'+hd+'|'+sn,secs.length===1);
+      var sOpen=(ui.es&&ui.es.head===hd&&ui.es.sec===sn)||(ui.as&&ui.as.head===hd&&ui.as.sec===sn)||(ui.ta&&cs.some(function(c){return c.id===ui.ta.cid;}))||isOpen('s|'+hd+'|'+sn,secs.length===1);
       var top=(E&&E.kind==='sec'&&E.head===hd&&E.sec===sn)?
         '<div class="row" style="align-items:flex-end"><label class="lbl" style="flex:1;min-width:140px">Section name<input class="field" id="ceSec" value="'+esc(E.val)+'" placeholder="A" autocomplete="off"></label><button class="btn small primary" data-act="cesave">Save</button><button class="btn small" data-act="cecancel">Cancel</button></div>'+(E.msg?'<p class="hint warn" role="alert">'+esc(E.msg)+'</p>':''):
         '<div class="row" style="justify-content:space-between"><button class="tog" data-act="tog" data-k="'+esc('s|'+hd+'|'+sn)+'" aria-expanded="'+sOpen+'"><span class="chev" aria-hidden="true"></span><span><h3>'+esc(sn||'Registers')+'</h3><span class="hint">'+n+' student'+(n===1?'':'s')+' · '+cs.length+' subject'+(cs.length===1?'':'s')+' · '+teachChip(wt,cs.length)+'</span></span></button>'+
-        (mgr?'<span class="row" style="gap:6px">'+(sOpen?'<button class="btn small addst" data-act="asopen" data-h="'+esc(hd)+'" data-s="'+esc(sn)+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M19 8v6M16 11h6"/></svg>Add students</button>'+(n?'<button class="btn small" data-act="esopen" data-h="'+esc(hd)+'" data-s="'+esc(sn)+'">Edit students</button>':''):'')+(sn?(secs.filter(Boolean).length>1?'<button class="btn small" data-act="mgopen" data-h="'+esc(hd)+'" data-s="'+esc(sn)+'">Merge</button>':'')+'<button class="btn small" data-act="ces" data-h="'+esc(hd)+'" data-s="'+esc(sn)+'">Edit</button><button class="btn small danger'+(ui.cdel===sk?' armed':'')+'" data-act="cdel" data-k="'+esc(sk)+'">'+(ui.cdel===sk?'Tap again to delete '+nSec+' register'+(nSec===1?'':'s'):'Delete')+'</button>':'')+'</span>':'')+'</div>';
-      if(ui.mg&&ui.mg.head===hd&&ui.mg.from===sn)top+=mergeForm(ui.mg);
+        (mgr?'<span class="row" style="gap:6px">'+(sOpen?'<button class="btn small addst" data-act="asopen" data-h="'+esc(hd)+'" data-s="'+esc(sn)+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M19 8v6M16 11h6"/></svg>Add students</button>'+(n?'<button class="btn small" data-act="esopen" data-h="'+esc(hd)+'" data-s="'+esc(sn)+'">Edit students</button>':''):'')+(sn?'<button class="btn small" data-act="ces" data-h="'+esc(hd)+'" data-s="'+esc(sn)+'">Edit</button><button class="btn small danger'+(ui.cdel===sk?' armed':'')+'" data-act="cdel" data-k="'+esc(sk)+'">'+(ui.cdel===sk?'Tap again to delete '+nSec+' register'+(nSec===1?'':'s'):'Delete')+'</button>':'')+'</span>':'')+'</div>';
       if(ui.as&&ui.as.head===hd&&ui.as.sec===sn)top+=addStudentsForm(ui.as,[sn],true);
       if(ui.es&&ui.es.head===hd&&ui.es.sec===sn)top+=editStudentsForm(ui.es);
       if(!sOpen)return '<div class="card secbox closed">'+top+'</div>';
@@ -783,7 +1378,7 @@ function viewClasses(){
       }).join('')+'</ul></div>';
     }).join('')+'</div></section>';
   }).join('');
-  return h+(isMgr()?deletedBlock():'')+'</div>';
+  return h+'</div>';
 }
 
 function isOpen(k,def){var v=ui.open&&ui.open[k];return v==null?def:v;}
@@ -834,123 +1429,114 @@ function removeRegs(regs){
   });
   return true;
 }
-function restoreRegs(name){
-  var regs=Object.keys(S.classes).map(function(k){return S.classes[k];}).filter(function(c){return c.archived&&c.name===name;});
-  if(regsOf(splitName(name).head,splitName(name).sec).length){toast(name+' already exists. Rename that section first, then restore.');return;}
-  regs.forEach(function(c){c.archived=false;run(async function(){chk(await sb.from('classes').update({archived_at:null}).eq('id',c.id));});});
-  render();toast('Restored '+name+'.');
+/* A student (roll number) belongs to one section per year. Adding them to a second section is a mistake,
+   e.g. when students are moved into a Super section but left in their old one. */
+function yearOf(name){return String(name||'').split(' · ')[0];}
+function rkey(r){return String(r==null?'':r).trim().toLowerCase();}
+function secLabel(name){var y=yearOf(name);return name.indexOf(y+' · ')===0?name.slice(y.length+3):name;}
+function rollSections(year){
+  var m={};reportClasses().forEach(function(c){if(yearOf(c.name)!==year)return;c.students.forEach(function(s){var k=rkey(s.roll);if(k)(m[k]||(m[k]={}))[c.name]=1;});});return m;
 }
-function deletedBlock(){
-  var by={};Object.keys(S.classes).forEach(function(k){var c=S.classes[k];if(c.archived)(by[c.name]||(by[c.name]=[])).push(c);});
-  var names=Object.keys(by).sort();if(!names.length)return '';
-  return '<details class="card deleted"><summary><h3 style="display:inline">Deleted</h3> <span class="hint">'+names.length+' section'+(names.length===1?'':'s')+' · students and attendance kept</span></summary><ul class="list" style="margin-top:10px">'+names.map(function(n){
-    var cs=by[n];return '<li class="srow-edit" style="grid-template-columns:minmax(0,1fr) auto"><span style="overflow-wrap:anywhere"><b>'+esc(n)+'</b><br><span class="hint">'+cs.length+' register'+(cs.length===1?'':'s')+' · '+cs[0].students.length+' students</span></span><button class="btn small" data-act="restore" data-n="'+esc(n)+'">Restore</button></li>';
-  }).join('')+'</ul></details>';
+function rollElsewhere(idx,roll,here){return Object.keys(idx[rkey(roll)]||{}).filter(function(n){return n!==here;});}
+/* Remove one roll number from every subject register of a section. Their marks there are removed with them. */
+function removeRollFrom(secName,roll){
+  var k=rkey(roll),n=0;
+  activeClasses().forEach(function(c){if(c.name!==secName)return;
+    c.students.filter(function(s){return rkey(s.roll)===k;}).forEach(function(s){dbDeleteStudent(s.id);n++;});
+    c.students=c.students.filter(function(s){return rkey(s.roll)!==k;});});
+  return n;
 }
-/* Merge one section into another within the same class.
-   For each subject the students move into the target register (same student ids, new positions)
-   and their attendance days are rewritten there, so no history is lost. A source register is
-   removed only after its students and attendance are safely in the target. */
+function dupStudents(){
+  var out=[];YEARS.forEach(function(y){var idx=rollSections(y);Object.keys(idx).forEach(function(k){var secs=Object.keys(idx[k]).sort();if(secs.length>1){
+    var nm='',roll=k;activeClasses().forEach(function(c){if(secs.indexOf(c.name)<0)return;c.students.forEach(function(s){if(rkey(s.roll)===k){roll=s.roll;if(!nm&&s.name)nm=s.name;}});});
+    out.push({year:y,key:k,roll:roll,name:nm,secs:secs});}});});
+  return out.sort(function(a,b){return a.year.localeCompare(b.year)||a.roll.localeCompare(b.roll,undefined,{numeric:true});});
+}
+function dupBlock(){
+  var d=dupStudents();if(!d.length)return '';
+  return '<section class="card"><h3 class="warn">Students in more than one section</h3><p class="hint">A student should be in one section only. Choose the section each student belongs to; they are removed from the other sections, together with their marks there.</p><ul class="list">'+d.map(function(x){
+    return '<li style="display:block;padding:8px 0"><b>'+esc(x.roll)+'</b>'+(x.name?' · '+esc(x.name):'')+' <span class="hint">('+esc(x.year)+')</span><div class="row" style="gap:6px;margin-top:6px">'+x.secs.map(function(s){
+      var key=x.year+'|'+x.key+'|'+s,armed=ui.dupArmed===key;
+      return '<button class="btn small'+(armed?' danger armed':'')+'" data-act="dupkeep" data-k="'+esc(key)+'">'+(armed?'Tap again: keep in '+esc(secLabel(s)):'Keep in '+esc(secLabel(s)))+'</button>';
+    }).join('')+'</div></li>';
+  }).join('')+'</ul></section>';
+}
+function dupKeep(key){
+  if(!isMgr())return;
+  if(ui.dupArmed!==key){ui.dupArmed=key;return render();}
+  ui.dupArmed='';var p=key.split('|'),year=p[0],k=p[1],keep=p.slice(2).join('|'),idx=rollSections(year),n=0,from=[];
+  rollElsewhere(idx,k,keep).forEach(function(s){n+=removeRollFrom(s,k);from.push(secLabel(s));});
+  render();toast('Kept in '+secLabel(keep)+'. Removed from '+from.join(', ')+' ('+n+' register'+(n===1?'':'s')+').');
+}
 function safeNext(c){var m=c.nextIdx||0;c.students.forEach(function(s){if(s.idx+1>m)m=s.idx+1;});c.nextIdx=m;return m;}
-function mergePlan(head,from,to){
-  var src=regsOf(head,from),dst=regsOf(head,to),by={};
-  dst.forEach(function(c){by[c.subject.toLowerCase()]=c;});
-  var pairs=[],moveOver=[],srcSubs={};
-  src.forEach(function(c){srcSubs[c.subject.toLowerCase()]=1;if(by[c.subject.toLowerCase()])pairs.push([c,by[c.subject.toLowerCase()]]);else moveOver.push(c);});
-  var fillIn=dst.filter(function(c){return !srcSubs[c.subject.toLowerCase()];});
-  var srcStudents=src.length?src[0].students:[],dstRolls={};
-  (dst[0]?dst[0].students:[]).forEach(function(s){dstRolls[s.roll]=1;});
-  return {src:src,dst:dst,pairs:pairs,moveOver:moveOver,fillIn:fillIn,students:srcStudents.length,clash:srcStudents.filter(function(s){return dstRolls[s.roll];}).length};
-}
-function mergeForm(M){
-  var others=regsOf(M.head).map(function(c){return splitName(c.name).sec;}).filter(function(s,i,a){return s&&s!==M.from&&a.indexOf(s)===i;}).sort();
-  var h='<div class="card merge"><h3>Merge '+esc(M.from)+'</h3><label class="lbl">Into<select class="field" id="mgTo"><option value="">Choose a section…</option>'+others.map(function(s){return '<option'+(M.to===s?' selected':'')+'>'+esc(s)+'</option>';}).join('')+'</select></label>';
-  if(M.to){
-    var P=mergePlan(M.head,M.from,M.to);
-    h+='<ul class="hint mergelist"><li>'+P.students+' student'+(P.students===1?'':'s')+' move from '+esc(M.from)+' into '+esc(M.to)+', with all their attendance.</li>'+
-      (P.moveOver.length?'<li>'+esc(P.moveOver.map(function(c){return c.subject;}).join(', '))+' '+(P.moveOver.length===1?'is':'are')+' only in '+esc(M.from)+', so '+(P.moveOver.length===1?'it moves':'they move')+' across, and '+esc(M.to)+'’s students are added to '+(P.moveOver.length===1?'it':'them')+'.</li>':'')+
-      (P.fillIn.length&&P.students?'<li>'+esc(P.fillIn.map(function(c){return c.subject;}).join(', '))+' '+(P.fillIn.length===1?'is':'are')+' only in '+esc(M.to)+'; the moved students are added there too.</li>':'')+
-      (P.clash?'<li class="warn">'+P.clash+' roll number'+(P.clash===1?' is':'s are')+' used in both sections. Both students are kept; check them afterwards.</li>':'')+
-      '<li>'+esc(M.from)+' is then removed. Teacher assignments for '+esc(M.to)+' stay as they are.</li></ul>';
-  }
-  return h+'<div class="row"><button class="btn primary" data-act="mgdo"'+(!M.to||M.busy?' disabled':'')+'>'+(M.busy?'Merging…':'Merge sections')+'</button><button class="btn" data-act="mgcancel"'+(M.busy?' disabled':'')+'>Cancel</button></div></div>';
-}
-function mergeSections(){
-  var M=ui.mg;if(!M||!M.to||M.busy)return;
-  var P=mergePlan(M.head,M.from,M.to),toName=M.head+' · '+M.to,snapshot=P.src.length?P.src[0].students.slice():[],dstSnap=P.dst.length?P.dst[0].students.slice():[];
-  M.busy=true;render();
-  run(async function(){
-    try{
-      for(var i=0;i<P.pairs.length;i++){
-        var s=P.pairs[i][0],d=P.pairs[i][1];safeNext(d);
-        var moved=s.students.map(function(st){return {id:st.id,idx:d.nextIdx++,roll:st.roll,name:st.name,pp:st.pp||0,ph:st.ph||0};});
-        if(moved.length){
-          var rows=moved.map(function(st){return {id:st.id,class_id:d.id,idx:st.idx,roll:st.roll,name:st.name||''};});
-          for(var k=0;k<rows.length;k+=400)chk(await sb.from('students').upsert(rows.slice(k,k+400),{onConflict:'id'}));
-          chk(await sb.from('classes').update({next_idx:d.nextIdx}).eq('id',d.id));
-          d.students=d.students.concat(moved);s.students=[];
-        }
-        var days=S.att[s.id]||{};
-        var dt=S.att[d.id]||(S.att[d.id]={});
-        for(var date in days){dt[date]=Object.assign({},dt[date]||{},days[date]);await saveDay(d.id,date);}
-        chk(await sb.from('classes').delete().eq('id',s.id));
-        delete S.classes[s.id];delete S.att[s.id];
-      }
-      for(var j=0;j<P.moveOver.length;j++){var mc=P.moveOver[j];mc.name=toName.slice(0,200);chk(await sb.from('classes').update({name:mc.name}).eq('id',mc.id));
-        if(dstSnap.length){safeNext(mc);var addT=dstSnap.map(function(st){return {id:newId(),roll:st.roll,name:st.name||'',idx:mc.nextIdx++};});await insertStudents(mc.id,addT);chk(await sb.from('classes').update({next_idx:mc.nextIdx}).eq('id',mc.id));mc.students=mc.students.concat(addT);}}
-      for(var f=0;f<P.fillIn.length;f++){
-        var fc=P.fillIn[f];if(!snapshot.length)continue;safeNext(fc);
-        var add=snapshot.map(function(st){return {id:newId(),roll:st.roll,name:st.name||'',idx:fc.nextIdx++};});
-        await insertStudents(fc.id,add);
-        chk(await sb.from('classes').update({next_idx:fc.nextIdx}).eq('id',fc.id));
-        fc.students=fc.students.concat(add);
-      }
-      ui.mg=null;render();toast('Merged '+M.from+' into '+M.to+'. '+P.students+' student'+(P.students===1?'':'s')+' moved with their attendance.');
-    }catch(e){
-      console.error(e);ui.mg=null;setSave('error');
-      toast('The merge stopped part-way: '+(e.message||'could not save')+'. Nothing was deleted that had not been moved. Reloading…');
-      startLoad();
-    }
-  });
-}
 /* Students are added once per section at the class level, and go into every subject register of that section. */
 function asBase(){var A=ui.as;if(!A)return null;var r=regsOf(A.head,A.sec);return r.length?r[0]:null;}
-function asCountText(){var b=asBase(),have={},seen={},n=0,dup=0;(b?b.students:[]).forEach(function(s){have[s.roll]=1;});
-  if(ui.as.text.trim())parseStudents(ui.as.text,b?b.students:[]).forEach(function(s){if(seen[s.roll])return;seen[s.roll]=1;if(have[s.roll])dup++;else n++;});
-  return n||dup?n+' to add.'+(dup?' '+dup+' already in this section.':''):'One per line: roll number, name. Pasting two columns from Excel or Sheets works too.';}
+function asCountText(){var b=asBase(),have={},seen={},n=0,dup=0,other=0,idx=b?rollSections(yearOf(b.name)):{};(b?b.students:[]).forEach(function(s){have[s.roll]=1;});
+  if(ui.as.text.trim())parseStudents(ui.as.text,b?b.students:[]).forEach(function(s){if(seen[s.roll])return;seen[s.roll]=1;if(have[s.roll])dup++;else{n++;if(b&&rollElsewhere(idx,s.roll,b.name).length)other++;}});
+  return n||dup?n+' to add.'+(dup?' '+dup+' already in this section.':'')+(other?' '+other+' '+(other===1?'is':'are')+' in another section.':''):'One per line: roll number, name. Pasting two columns from Excel or Sheets works too.';}
+function asMovesBlock(A){
+  if(!A.moves||!A.moves.length)return '';var M=A.moves,n=M.length;
+  return '<div id="asMoves" class="card" role="alert" style="margin:10px 0"><p class="warn"><b>'+n+' student'+(n===1?' is':'s are')+' already in another section.</b> A student can be in one section only.</p>'+
+    '<ul class="hint" style="margin:6px 0 10px 18px">'+M.slice(0,12).map(function(m){return '<li>'+esc(m.roll)+' · in '+esc(m.from.map(secLabel).join(', '))+'</li>';}).join('')+(n>12?'<li>and '+(n-12)+' more</li>':'')+'</ul>'+
+    '<p class="hint">Move them here to take them out of their old section (their marks there are removed), or skip them.</p>'+
+    '<div class="row"><button class="btn primary" data-act="asmove">Move '+(n===1?'it':'them')+' here</button><button class="btn" data-act="asskip">Skip '+(n===1?'it':'them')+'</button></div></div>';
+}
 function addStudentsForm(A,secs,inSection){
   var named=secs.filter(Boolean),b=asBase();
   return '<div class="card merge" style="margin-bottom:10px"><h3>Add students to '+esc(inSection?(A.sec||A.head):A.head)+'</h3>'+
   (named.length&&!inSection?'<label class="lbl">Section<select class="field" id="asSec"><option value="">Choose a section…</option>'+named.map(function(s){return '<option'+(A.sec===s?' selected':'')+'>'+esc(s)+'</option>';}).join('')+'</select></label>':'')+
   (b?'<p class="hint">'+esc(A.sec||'This class')+' has '+b.students.length+' student'+(b.students.length===1?'':'s')+'. New students go into all '+regsOf(A.head,A.sec).length+' subject registers. Roll numbers already in the section are skipped.</p>'+
+    '<div class="row" style="align-items:flex-end"><label class="lbl" style="flex:0 1 150px">Roll number<input class="field mono" id="asRoll" value="'+esc(A.roll||'')+'" autocomplete="off" inputmode="numeric"></label>'+
+    '<label class="lbl" style="flex:1;min-width:180px">Student name<input class="field" id="asName" value="'+esc(A.name||'')+'" autocomplete="off" dir="auto" placeholder="Zainab Malik"></label>'+
+    '<label class="lbl" style="flex:0 1 140px">Shift<select class="field" id="asShift"><option'+(A.shift==='Evening'?'':' selected')+'>Morning</option><option'+(A.shift==='Evening'?' selected':'')+'>Evening</option></select></label>'+
+    '<button class="btn primary" data-act="asone">Add student</button></div>'+
+    '<p class="hint" style="margin-top:12px"><b>Or add many at once</b>, one per line: roll number, name. Pasting two columns from Excel works too. They get the shift chosen above ('+(A.shift==='Evening'?'Evening':'Morning')+').</p>'+
     '<label class="lbl"><span class="sr">New students</span><textarea id="asIn" placeholder="One per line: roll number, name&#10;31, Zainab Malik">'+esc(A.text)+'</textarea></label><p class="hint" id="asCount">'+asCountText()+'</p>'+genBlock(b.students):'')+
+  asMovesBlock(A)+
   '<div class="row"><button class="btn primary" data-act="asdo"'+(b?'':' disabled')+'>Add students</button><button class="btn" data-act="ascancel">Cancel</button></div></div>';
+}
+/* Add a single student (roll number + name) and keep the form open for the next one. */
+function addOneStudent(){
+  var A=ui.as;if(!A||!isMgr())return;
+  var roll=String(A.roll||'').trim(),name=String(A.name||'').trim().replace(/\s+/g,' ');
+  if(!roll){toast('Enter the roll number.');var ri=document.getElementById('asRoll');if(ri)ri.focus();return;}
+  if(/[,	|]/.test(roll)||roll.length>40){toast('The roll number cannot contain commas and must be short.');return;}
+  if(!name){toast('Enter the student’s name.');var ni=document.getElementById('asName');if(ni)ni.focus();return;}
+  var head=A.head,sec=A.sec,keep=A.text;
+  A.text=roll+'	'+name;A.decide='';resetGen();
+  addStudentsToSection();
+  if(!ui.as){ui.as={head:head,sec:sec,text:keep||'',roll:'',name:'',shift:A.shift};render();var r2=document.getElementById('asRoll');if(r2)r2.focus();}
 }
 function addStudentsToSection(){
   var A=ui.as,b=asBase();if(!b){toast('Choose a section first.');return;}
   var gr=genResult(b.students);if(gr.error){toast(gr.msg);return;}
   var typed=parseStudents(A.text,b.students),list=[],seen={};
-  typed.forEach(function(s){if(!seen[s.roll]){seen[s.roll]=1;list.push({roll:s.roll,name:s.name});}});
-  gr.list.forEach(function(r){if(!seen[r]){seen[r]=1;list.push({roll:r,name:''});}});
+  typed.forEach(function(s){if(!seen[s.roll]){seen[s.roll]=1;list.push({roll:s.roll,name:s.name,shift:A.shift==='Evening'?'Evening':'Morning'});}});
+  gr.list.forEach(function(r){if(!seen[r]){seen[r]=1;list.push({roll:r,name:'',shift:A.shift==='Evening'?'Evening':'Morning'});}});
   if(!list.length){toast('Type, paste or generate at least one student.');return;}
-  var regs=regsOf(A.head,A.sec),added=0,skipped=0;
+  var regs=regsOf(A.head,A.sec),added=0,skipped=0,here=b.name,idx=rollSections(yearOf(here)),moved=0;
+  var moves=list.filter(function(s){return rollElsewhere(idx,s.roll,here).length;}).map(function(s){return {roll:s.roll,from:rollElsewhere(idx,s.roll,here)};});
+  if(moves.length&&!A.decide){A.moves=moves;render();var mb=document.getElementById('asMoves');if(mb)mb.scrollIntoView({block:'nearest'});return;}
+  if(moves.length&&A.decide==='skip'){var sk={};moves.forEach(function(m){sk[rkey(m.roll)]=1;});list=list.filter(function(s){return !sk[rkey(s.roll)];});}
+  if(moves.length&&A.decide==='move')moves.forEach(function(m){m.from.forEach(function(sec){removeRollFrom(sec,m.roll);});moved++;});
+  if(!list.length){ui.as=null;resetGen();render();toast('Nothing added: '+moves.length+' student'+(moves.length===1?' is':'s are')+' in another section.');return;}
   regs.forEach(function(c,ri){
     var have={};c.students.forEach(function(s){have[s.roll]=1;});safeNext(c);
-    var add=list.filter(function(s){return !have[s.roll];}).map(function(s){return {id:newId(),roll:s.roll,name:s.name||'',idx:c.nextIdx++};});
+    var add=list.filter(function(s){return !have[s.roll];}).map(function(s){return {id:newId(),roll:s.roll,name:s.name||'',shift:s.shift||'Morning',idx:c.nextIdx++};});
     if(ri===0){added=add.length;skipped=list.length-add.length;}
     if(add.length){c.students=c.students.concat(add);dbAddStudents(c,add);}
   });
   var where=A.sec||A.head;ui.as=null;resetGen();render();
-  toast(added+' student'+(added===1?'':'s')+' added to '+where+' in '+regs.length+' register'+(regs.length===1?'':'s')+'.'+(skipped?' '+skipped+' already there, skipped.':''));
+  toast(added+' student'+(added===1?'':'s')+' added to '+where+' in '+regs.length+' register'+(regs.length===1?'':'s')+'.'+(skipped?' '+skipped+' already there, skipped.':'')+(moved?' '+moved+' moved here from another section.':'')+(moves.length&&A.decide==='skip'?' '+moves.length+' in another section, skipped.':''));
 }
 /* Edit or remove students once per section: a change applies to that roll number in every subject register. */
-function esStudents(E){var out=[],seen={};regsOf(E.head,E.sec).forEach(function(c){c.students.forEach(function(s){if(!seen[s.roll]){seen[s.roll]=1;out.push({roll:s.roll,name:s.name||''});}});});return out;}
+function esStudents(E){var out=[],seen={};regsOf(E.head,E.sec).forEach(function(c){c.students.forEach(function(s){if(!seen[s.roll]){seen[s.roll]=1;out.push({roll:s.roll,name:s.name||'',shift:s.shift||'Morning'});}});});return out;}
 function editStudentsForm(E){
   var list=esStudents(E),nr=regsOf(E.head,E.sec).length;
   return '<div class="card merge" style="margin-bottom:10px"><h3>Edit students in '+esc(E.sec||E.head)+'</h3>'+
   '<p class="hint">Changes and removals apply to all '+nr+' subject register'+(nr===1?'':'s')+'. Removing a student also removes their attendance marks.</p>'+
   (list.length?'<ul class="list">'+list.map(function(s){var armed=E.armed===s.roll;
-    return '<li class="srow-edit"><input class="r" data-field="esroll" data-roll="'+esc(s.roll)+'" value="'+esc(s.roll)+'" aria-label="Roll number"><input data-field="esname" data-roll="'+esc(s.roll)+'" dir="auto" value="'+esc(s.name)+'" placeholder="Name (optional)" aria-label="Name"><button class="btn small danger'+(armed?' armed':'')+'" data-act="esrm" data-roll="'+esc(s.roll)+'">'+(armed?'Remove?':'Remove')+'</button></li>';
+    return '<li class="srow-edit"><input class="r" data-field="esroll" data-roll="'+esc(s.roll)+'" value="'+esc(s.roll)+'" aria-label="Roll number"><input data-field="esname" data-roll="'+esc(s.roll)+'" dir="auto" value="'+esc(s.name)+'" placeholder="Name (optional)" aria-label="Name"><select class="field shiftsel" data-field="esshift" data-roll="'+esc(s.roll)+'" aria-label="Shift of '+esc(s.name||s.roll)+'"><option'+(s.shift==='Evening'?'':' selected')+'>Morning</option><option'+(s.shift==='Evening'?' selected':'')+'>Evening</option></select><button class="btn small danger'+(armed?' armed':'')+'" data-act="esrm" data-roll="'+esc(s.roll)+'">'+(armed?'Remove?':'Remove')+'</button></li>';
   }).join('')+'</ul>':'<p class="muted">No students yet.</p>')+
   '<div class="row"><button class="btn primary" data-act="escancel">Done</button></div></div>';
 }
@@ -959,8 +1545,10 @@ function esEdit(roll,field,val){
   if(field==='esroll'){
     val=val.slice(0,40);if(!val||val===roll)return false;
     if(regs.some(function(c){return c.students.some(function(s){return s.roll===val;});})){toast('Roll number '+val+' is already in this section.');return true;}
-  }else val=val.slice(0,200);
-  regs.forEach(function(c){c.students.forEach(function(s){if(s.roll!==roll)return;if(field==='esroll')s.roll=val;else s.name=val;dbUpdateStudent(s);});});
+    var oth=regs.length?rollElsewhere(rollSections(yearOf(regs[0].name)),val,regs[0].name):[];
+    if(oth.length){toast('Roll number '+val+' is already in '+secLabel(oth[0])+'. A student can be in one section only.');return true;}
+  }else if(field!=='esshift')val=val.slice(0,200);
+  regs.forEach(function(c){c.students.forEach(function(s){if(s.roll!==roll)return;if(field==='esroll')s.roll=val;else if(field==='esshift')s.shift=val==='Evening'?'Evening':'Morning';else s.name=val;dbUpdateStudent(s);});});
   if(field==='esroll'){toast('Roll number changed in '+regs.length+' register'+(regs.length===1?'':'s')+'.');return true;}
   return false;
 }
@@ -1077,31 +1665,44 @@ function nextSectionName(head){
 function addSectionForm(N){
   var subs=classSubjects(N.head);
   return '<div class="card merge" style="margin-bottom:10px"><h3>New section in '+esc(N.head)+'</h3>'+
-    '<label class="lbl">Section name<input class="field" id="nsName" value="'+esc(N.name)+'" placeholder="E3" autocomplete="off"></label>'+
-    '<div class="lbl">Subjects<div class="checks">'+subs.map(function(s,i){return '<label class="chk"><input type="checkbox" data-nsub="'+i+'"'+(N.skip[s.toLowerCase()]?'':' checked')+'><span>'+esc(s||'Register')+'</span></label>';}).join('')+'</div></div>'+
-    '<p class="hint">Add the students afterwards with Add students on the new section.</p>'+
+    '<label class="lbl">Section name<input class="field" id="nsName" value="'+esc(N.name)+'" placeholder="E3" autocomplete="off"'+(N.busy?' disabled':'')+'></label>'+
+    '<div class="lbl">Subjects<div class="checks">'+subs.map(function(s,i){return '<label class="chk"><input type="checkbox" data-nsub="'+i+'"'+(N.skip[s.toLowerCase()]?'':' checked')+(N.busy?' disabled':'')+'><span>'+esc(s||'Register')+'</span></label>';}).join('')+'</div></div>'+
+    (N.busy?'<p class="hint" role="status" aria-live="polite">Creating '+esc(N.busy)+'… please wait.</p>':'<p class="hint">Add the students afterwards with Add students on the new section.</p>')+
     (N.msg?'<p class="hint warn" role="alert">'+esc(N.msg)+'</p>':'')+
-    '<div class="row"><button class="btn primary" data-act="nsdo">Create section</button><button class="btn" data-act="nscancel">Cancel</button></div></div>';
+    '<div class="row"><button class="btn primary'+(N.busy?' busy':'')+'" data-act="nsdo"'+(N.busy?' disabled aria-busy="true"':'')+'>'+(N.busy?'<span class="spin" aria-hidden="true"></span>Creating section…':'Create section')+'</button><button class="btn" data-act="nscancel"'+(N.busy?' disabled':'')+'>Cancel</button></div></div>';
 }
 function createSection(){
-  var N=ui.ns;if(!N)return;
+  var N=ui.ns;if(!N||N.busy)return;
   var v=N.name.trim().replace(/^section\s+/i,'');
   if(!v){N.msg='Enter the section name.';return render();}
   var sec='Section '+v;
   if(regsOf(N.head).some(function(c){return splitName(c.name).sec.toLowerCase()===sec.toLowerCase();})){N.msg=sec+' already exists in '+N.head+'.';return render();}
   var subs=classSubjects(N.head).filter(function(s){return !N.skip[s.toLowerCase()];});
   if(!subs.length){N.msg='Choose at least one subject.';return render();}
-  var nm=(N.head+' · '+sec).slice(0,200);
-  subs.forEach(function(s){dbCreateClass(newClass(nm,s,'',[]));});
-  ui.ns=null;ui.open=ui.open||{};ui.open['s|'+N.head+'|'+sec]=true;render();
-  toast(sec+' added to '+N.head+' with '+subs.length+' subject register'+(subs.length===1?'':'s')+'.');
+  var nm=(N.head+' · '+sec).slice(0,200),now=Date.now();
+  var made=subs.map(function(s,i){return {id:newId(),name:nm,subject:(s||'').slice(0,200),threshold:75,leaveAsPresent:false,nextIdx:0,students:[],assign:[],createdAt:now+i};});
+  /* Show progress and wait for the database, so the section only appears once it really exists. */
+  N.busy=sec+' with '+subs.length+' subject register'+(subs.length===1?'':'s');N.msg='';render();
+  var p=chain.then(async function(){
+    chk(await sb.from('classes').insert(made.map(function(c){return {id:c.id,name:c.name,subject:c.subject,threshold:c.threshold,leave_as_present:c.leaveAsPresent,next_idx:0};})));
+  });
+  chain=p.catch(function(){});
+  p.then(function(){
+    made.forEach(function(c){S.classes[c.id]=c;});
+    if(ui.ns===N)ui.ns=null;ui.open=ui.open||{};ui.open['s|'+N.head+'|'+sec]=true;render();
+    toast(sec+' added to '+N.head+' with '+subs.length+' subject register'+(subs.length===1?'':'s')+'.');
+  },function(e){
+    console.error(e);N.busy='';
+    N.msg=e&&e.code==='23505'?sec+' already exists in '+N.head+'. Reload the page to see it.':'Could not create the section. Check your connection and try again.';
+    render();
+  });
 }
 function deleteGroup(key){
   if(ui.cdel!==key){ui.cdel=key;ui.ce=null;return render();}
   var p=key.split('|'),regs=p[0]==='h'?regsOf(p[1]):regsOf(p[1],p.slice(2).join('|'));
   ui.cdel='';
   var label=p[0]==='h'?p[1]:p.slice(2).join('|')+' of '+p[1];
-  if(removeRegs(regs))toast(regs.some(function(c){return c.students.length;})?'Deleted '+label+'. Its students and attendance are kept. Restore it from Deleted at the bottom of Classes.':'Deleted '+label+' ('+regs.length+' register'+(regs.length===1?'':'s')+').');
+  if(removeRegs(regs))toast(regs.some(function(c){return c.students.length;})?'Deleted '+label+'.':'Deleted '+label+' ('+regs.length+' register'+(regs.length===1?'':'s')+').');
   render();
 }
 
@@ -1175,6 +1776,23 @@ function teacherOptions(sel,byEmail){
       return '<option value="'+esc(v)+'"'+(sel===v?' selected':'')+'>'+esc(x.name||x.email)+(x.designation?' — '+esc(x.designation):'')+(!byEmail&&!x.email?' (no login yet)':tFree(x,busy)?' (not assigned)':'')+'</option>';}).join('')+'</optgroup>';
   }).join('');
 }
+/* Designations are a fixed list. Old free-text values (Asstt.Prof, Asso. Prof./HOD …) map to the nearest one. */
+var DESIGNATIONS=['Professor','Associate Professor','Assistant Professor','Lecturer','CTI'];
+function normDes(v){
+  var x=String(v||'').toLowerCase().replace(/[^a-z]/g,'');
+  if(!x)return '';
+  if(DESIGNATIONS.some(function(d){return d.toLowerCase().replace(/[^a-z]/g,'')===x;}))return DESIGNATIONS.filter(function(d){return d.toLowerCase().replace(/[^a-z]/g,'')===x;})[0];
+  if(/^cti/.test(x))return 'CTI';
+  if(/^lect/.test(x))return 'Lecturer';
+  if(/^ass(t|istant)/.test(x))return 'Assistant Professor';
+  if(/^asso/.test(x))return 'Associate Professor';
+  if(/^prof/.test(x))return 'Professor';
+  return '';
+}
+function desSelect(id,cur){
+  var v=normDes(cur);
+  return '<select class="field" id="'+id+'"><option value="">Choose…</option>'+DESIGNATIONS.map(function(d){return '<option'+(d===v?' selected':'')+'>'+esc(d)+'</option>';}).join('')+'</select>';
+}
 function teacherDatalists(){
   var des={},qual={};(ui.tp.list||[]).forEach(function(x){if(x.designation)des[x.designation]=1;if(x.qualification)qual[x.qualification]=1;});
   var o=function(m){return Object.keys(m).sort().map(function(v){return '<option value="'+esc(v)+'">';}).join('');};
@@ -1201,10 +1819,13 @@ function viewTeacherPage(){
   if(P.err)return h+'<section class="empty"><p class="warn">Could not load teachers.</p><div class="row"><button class="btn primary" data-act="nav" data-v="teachers">Try again</button></div></section>';
   var all=teacherRows(),regs=activeClasses().sort(function(a,b){return (a.name+a.subject).localeCompare(b.name+b.subject);});
   h+='<div class="stack">';
+  /* How many teachers can sign in (a login = an email saved for the teacher). */
+  var withLogin=all.filter(function(r){return r.email;}).length;
+  h+='<div class="tally tiles"><div><b>'+all.length+'</b><small>Teachers</small></div><div><b class="done">'+withLogin+'</b><small>Have a login</small></div><div><b'+(all.length-withLogin?' class="short"':'')+'>'+(all.length-withLogin)+'</b><small>No login yet</small></div><div><b>'+(all.length?Math.round(withLogin/all.length*100):0)+'%</b><small>Can sign in</small></div></div>';
   if(edit&&!P.addOpen)h+='<div class="row"><button class="btn primary" data-act="tpaddopen">+ Add teacher</button></div>';
   if(edit&&P.addOpen)h+='<section class="card"><div class="row" style="justify-content:space-between"><h3>Add a teacher</h3><button class="btn small" data-act="tpaddclose">Close</button></div><div class="row"><label class="lbl" style="flex:1;min-width:180px">Name<input class="field" id="tpName" value="'+esc(P.name)+'" placeholder="Dr. Ahmad Ali" autocomplete="off"></label>'+
     '<label class="lbl" style="flex:1;min-width:160px">Department<input class="field" id="tpDept" value="'+esc(P.dept)+'" placeholder="Choose or type" list="deptList" autocomplete="off"></label></div>'+
-    '<div class="row"><label class="lbl" style="flex:1;min-width:160px">Designation<input class="field" id="tpDes" value="'+esc(P.des||'')+'" placeholder="Lecturer" list="desList" autocomplete="off"></label>'+
+    '<div class="row"><label class="lbl" style="flex:1;min-width:160px">Designation'+desSelect('tpDes',P.des||'')+'</label>'+
     '<label class="lbl" style="flex:1;min-width:120px">Qualification<input class="field" id="tpQual" value="'+esc(P.qual||'')+'" placeholder="M.Phil" list="qualList" autocomplete="off"></label></div>'+teacherDatalists()+
     '<h3 style="margin-top:4px">Login <span class="hint" style="font-weight:400">(optional)</span></h3>'+
     '<div class="row"><label class="lbl" style="flex:2;min-width:200px">College email<input class="field" id="tpEmail" type="email" inputmode="email" autocapitalize="off" value="'+esc(P.email)+'" placeholder="Leave empty to add without a login"></label>'+
@@ -1246,7 +1867,7 @@ function teacherRow(r,edit,regs){
     var E=P.edit&&P.edit.id===r.id?P.edit:null;
     if(!E)s+='<div class="row"><button class="btn small" data-act="teedit" data-id="'+esc(r.id)+'">Edit details</button></div>';
     else s+='<div class="assignbox"><h3>Edit details</h3><div class="row"><label class="lbl" style="flex:2;min-width:180px">Name<input class="field" id="teName" value="'+esc(E.name)+'"></label><label class="lbl" style="flex:1;min-width:160px">Department<input class="field" id="teDept" value="'+esc(E.dept)+'" list="deptList"></label></div>'+
-      '<div class="row"><label class="lbl" style="flex:1;min-width:160px">Designation<input class="field" id="teDes" value="'+esc(E.des)+'" list="desList"></label><label class="lbl" style="flex:1;min-width:120px">Qualification<input class="field" id="teQual" value="'+esc(E.qual)+'" list="qualList"></label></div>'+teacherDatalists()+
+      '<div class="row"><label class="lbl" style="flex:1;min-width:160px">Designation'+desSelect('teDes',E.des)+'</label><label class="lbl" style="flex:1;min-width:120px">Qualification<input class="field" id="teQual" value="'+esc(E.qual)+'" list="qualList"></label></div>'+teacherDatalists()+
       (P.emsg?'<p class="hint warn" role="alert">'+esc(P.emsg)+'</p>':'')+
       '<div class="row"><button class="btn primary small" data-act="tesave" data-id="'+esc(r.id)+'"'+(P.busy?' disabled':'')+'>Save</button><button class="btn small" data-act="tecancel">Cancel</button></div></div>';
   }
@@ -1727,6 +2348,13 @@ function body(){
   return viewNav()+'<main class="main">'+viewMain()+'</main>';
 }
 function viewMain(){
+  if(attHidden()&&(ui.view==='att'||ui.view==='attmonth'||ui.view==='attentry')){ui.view='home';ui.ae=null;}
+  if(ui.view==='exams')return viewExams();
+  if(ui.view==='exam')return viewExam();
+  if(ui.view==='examentry')return viewExamEntry();
+  if(ui.view==='exreport')return viewExamReport();
+  if(ui.view==='attreport')return viewAttReport();
+  if(ui.view==='notifs')return viewNotifs();
   if(ui.view==='att')return viewAtt();
   if(ui.view==='attmonth')return viewAttMonth();
   if(ui.view==='attentry')return viewAttEntry();
@@ -1857,8 +2485,9 @@ document.addEventListener('click',function(e){
     case 'signout':signOut();break;
     case 'reload':startLoad();break;
     case 'home':ui.view=ui.lastTop||'home';ui.confirm=null;render();break;
-    case 'nav':{var nv=t.getAttribute('data-v');ui.confirm=null;ui.ce=null;ui.cdel='';ui.as=null;ui.ns=null;ui.ta=null;if(ui.mg&&!ui.mg.busy)ui.mg=null;ui.cid=null;ui.admC=null;
+    case 'nav':{var nv=t.getAttribute('data-v');ui.confirm=null;ui.ce=null;ui.cdel='';ui.as=null;ui.ns=null;ui.ta=null;ui.cid=null;ui.admC=null;
       if(nv==='home'||nv==='classes'||nv==='teachers')ui.lastTop=nv;
+      if(nv==='notifs')openNotifs();
       ui.view=nv;window.scrollTo(0,0);render();
 
       if(nv==='manage'){ui.adm.msg='';loadAdmins();}
@@ -1868,25 +2497,26 @@ document.addEventListener('click',function(e){
     case 'togall':{var tv=t.getAttribute('data-v')==='1';ui.open=ui.open||{};document.querySelectorAll('[data-act=tog]').forEach(function(b){ui.open[b.getAttribute('data-k')]=tv;});
       activeClasses().forEach(function(cc){var sp=splitName(cc.name);ui.open['h|'+sp.head]=tv;ui.open['s|'+sp.head+'|'+sp.sec]=tv;});
       if(ui.view==='admin')(ui.adm.rows||[]).forEach(function(r){var sp=splitName(r.class_name);ui.open['rc|'+sp.head]=tv;ui.open['r|'+sp.head+'|'+sp.sec]=tv;ui.open['rt|'+tOf(r)]=tv;});render();break;}
-    case 'cfilter':ui.cFilter=t.getAttribute('data-v');render();break;
+    case 'cfilter':ui.cFilter=t.getAttribute('data-v');ui.cFilterSet=true;render();break;
     case 'ceh':if(isMgr())startEditHead(t.getAttribute('data-h'));break;
     case 'ces':if(isMgr()){ui.ce={kind:'sec',head:t.getAttribute('data-h'),sec:t.getAttribute('data-s'),val:t.getAttribute('data-s').replace(/^Section /,''),msg:''};ui.cdel='';render();var cs=document.getElementById('ceSec');if(cs){cs.focus();cs.select();}}break;
     case 'ceyear':if(ui.ce){ui.ce.year=t.getAttribute('data-v');render();}break;
     case 'cesave':saveClassEdit();break;
     case 'cecancel':ui.ce=null;render();break;
-    case 'mgopen':if(isMgr()&&!(ui.mg&&ui.mg.busy)){ui.mg={head:t.getAttribute('data-h'),from:t.getAttribute('data-s'),to:'',busy:false};ui.ce=null;ui.cdel='';render();}break;
-    case 'mgcancel':if(ui.mg&&!ui.mg.busy){ui.mg=null;render();}break;
-    case 'mgdo':mergeSections();break;
     case 'asopen':{if(!isMgr())break;var ah=t.getAttribute('data-h'),as0=t.getAttribute('data-s');var named=regsOf(ah).map(function(c){return splitName(c.name).sec;}).filter(function(s,i,a){return s&&a.indexOf(s)===i;});
-      ui.as={head:ah,sec:as0!=null?as0:(named.length===1?named[0]:(named.length?'':'')),text:''};resetGen();ui.ce=null;ui.cdel='';ui.mg=null;ui.ns=null;ui.es=null;
+      ui.as={head:ah,sec:as0!=null?as0:(named.length===1?named[0]:(named.length?'':'')),text:''};resetGen();ui.ce=null;ui.cdel='';ui.ns=null;ui.es=null;
       if(ui.view!=='classes'){ui.view='classes';ui.lastTop='classes';ui.cid=null;var ay=ah.split(' · ')[0];if(YEARS.indexOf(ay)>=0)ui.cFilter=ay;}render();
       var hdEl=document.querySelector('[data-act=asdo]');if(hdEl)hdEl.closest('.card').scrollIntoView({block:'start'});break;}
     case 'ascancel':ui.as=null;resetGen();render();break;
-    case 'asdo':addStudentsToSection();break;
-    case 'esopen':if(!isMgr())break;ui.es={head:t.getAttribute('data-h'),sec:t.getAttribute('data-s')||'',armed:''};ui.as=null;ui.ce=null;ui.cdel='';ui.mg=null;ui.ns=null;render();break;
+    case 'asdo':if(ui.as)ui.as.decide='';addStudentsToSection();break;
+    case 'asone':addOneStudent();break;
+    case 'asmove':if(ui.as&&isMgr()){ui.as.decide='move';addStudentsToSection();}break;
+    case 'asskip':if(ui.as){ui.as.decide='skip';addStudentsToSection();}break;
+    case 'dupkeep':dupKeep(t.getAttribute('data-k'));break;
+    case 'esopen':if(!isMgr())break;ui.es={head:t.getAttribute('data-h'),sec:t.getAttribute('data-s')||'',armed:''};ui.as=null;ui.ce=null;ui.cdel='';ui.ns=null;render();break;
     case 'escancel':ui.es=null;render();break;
     case 'esrm':{if(!isMgr()||!ui.es)break;var er=t.getAttribute('data-roll');if(ui.es.armed===er)esRemove(er);else ui.es.armed=er;render();break;}
-    case 'taopen':{var tcid=t.getAttribute('data-cid');if(ui.ta&&ui.ta.cid===tcid){ui.ta=null;}else{ui.ta={cid:tcid,tid:'',from:todayISO(),busy:false,lEmail:'',lPass:'123456'};ui.asg.msg='';ui.ce=null;ui.cdel='';ui.mg=null;ui.as=null;}render();break;}
+    case 'taopen':{var tcid=t.getAttribute('data-cid');if(ui.ta&&ui.ta.cid===tcid){ui.ta=null;}else{ui.ta={cid:tcid,tid:'',from:todayISO(),busy:false,lEmail:'',lPass:'123456'};ui.asg.msg='';ui.ce=null;ui.cdel='';ui.as=null;}render();break;}
     case 'tacancel':ui.ta=null;ui.asg.msg='';render();break;
     case 'tado':doAssign();break;
     case 'qado':doQuickAssign();break;
@@ -1895,10 +2525,9 @@ document.addEventListener('click',function(e){
     case 'qasecnone':{var qn=qaState();qn.secs={};qn.subs={};render();break;}
     case 'qasuball':{var qb=qaState();qaSubjects(qb).forEach(function(x){qb.subs[x.toLowerCase()]=1;});render();break;}
     case 'qasubnone':qaState().subs={};render();break;
-    case 'nsopen':{if(!isMgr())break;var nh=t.getAttribute('data-h');ui.ns={head:nh,name:nextSectionName(nh),text:'',skip:{},msg:''};ui.as=null;ui.ce=null;ui.cdel='';ui.mg=null;ui.ta=null;render();var ni=document.getElementById('nsName');if(ni){ni.focus();ni.select();}break;}
+    case 'nsopen':{if(!isMgr())break;var nh=t.getAttribute('data-h');ui.ns={head:nh,name:nextSectionName(nh),text:'',skip:{},msg:''};ui.as=null;ui.ce=null;ui.cdel='';ui.ta=null;render();var ni=document.getElementById('nsName');if(ni){ni.focus();ni.select();}break;}
     case 'nscancel':ui.ns=null;render();break;
     case 'nsdo':createSection();break;
-    case 'restore':if(isMgr())restoreRegs(t.getAttribute('data-n'));break;
     case 'cdel':if(isMgr())deleteGroup(t.getAttribute('data-k'));break;
     case 'tpopen':{var te=t.getAttribute('data-k');ui.tp.open=ui.tp.open===te?'':te;ui.tp.edit=null;ui.tp.cid='';ui.tp.armed='';ui.tp.lmsg='';ui.tp.lEmail='';ui.tp.lPass='123456';ui.asg.msg='';render();break;}
     case 'tpdept':{var dd=t.getAttribute('data-d');ui.tp.dopen=ui.tp.dopen||{};ui.tp.dopen[dd]=t.getAttribute('aria-expanded')!=='true';render();break;}
@@ -1906,7 +2535,7 @@ document.addEventListener('click',function(e){
     case 'tplogin':{var lid=t.getAttribute('data-id');ui.tp.busy=true;ui.tp.lmsg='';render();
       setTeacherLogin(lid,ui.tp.lEmail,ui.tp.lPass==null?'123456':ui.tp.lPass).then(function(res){ui.tp.busy=false;var x=tById(lid);toast(res==='created'?'Login created for '+(x?x.name:'teacher')+'.':'Linked to their existing login.');render();},function(e){ui.tp.busy=false;ui.tp.lmsg=e.message;render();});break;}
     case 'tpadd':addTeacher();break;
-    case 'teedit':{var ex=tById(t.getAttribute('data-id'));if(ex){ui.tp.edit={id:ex.id,name:ex.name||'',dept:ex.department||'',des:ex.designation||'',qual:ex.qualification||''};ui.tp.emsg='';render();}break;}
+    case 'teedit':{var ex=tById(t.getAttribute('data-id'));if(ex){ui.tp.edit={id:ex.id,name:ex.name||'',dept:ex.department||'',des:normDes(ex.designation),qual:ex.qualification||''};ui.tp.emsg='';render();}break;}
     case 'tesave':saveTeacherEdit(t.getAttribute('data-id'));break;
     case 'tecancel':ui.tp.edit=null;ui.tp.emsg='';render();break;
     case 'tpaddopen':ui.tp.addOpen=true;ui.tp.msg='';render();var tn=document.getElementById('tpName');if(tn)tn.focus();break;
@@ -1945,10 +2574,40 @@ document.addEventListener('click',function(e){
     case 'toastundo':if(toastUndo){var f=toastUndo;toastUndo=null;f();}break;
     case 'attmonth':ui.am=t.getAttribute('data-m');ui.view='attmonth';ui.cid=null;window.scrollTo(0,0);render();break;
     case 'attmtog':toggleMonthOpen(t.getAttribute('data-m'));break;
+    case 'atthide':setAttHidden(t.getAttribute('data-v')==='1');break;
+    case 'exadd':addExam();break;
+    case 'extog':toggleExam(t.getAttribute('data-id'));break;
+    case 'exdel':{if(!isMgr())break;var xd=t.getAttribute('data-id');ui.exf=ui.exf||{name:'',open:true,del:''};if(ui.exf.del===xd)deleteExam(xd);else{ui.exf.del=xd;render();}break;}
+    case 'exopen':ui.ex=t.getAttribute('data-id');ui.view='exam';ui.cid=null;window.scrollTo(0,0);render();break;
+    case 'exback':ui.view='exams';render();break;
+    case 'exmode':ui.exMode=t.getAttribute('data-v');render();break;
+    case 'exxl':if(ui.admin)exportExam(t.getAttribute('data-id'));break;
+    case 'exrep':if(!ui.admin)break;ui.erEx=t.getAttribute('data-id');ui.view='exreport';ui.cid=null;window.scrollTo(0,0);render();break;
+    case 'erstep':erStep(+t.getAttribute('data-v'));break;
+    case 'ergo':erGo();break;
+    case 'argo':arGo();break;
+    case 'arstep':arStep(+t.getAttribute('data-v'));break;
+    case 'aryear':if(ui.ar){ui.ar.year=t.getAttribute('data-v');if(ui.ar.roll)ui.ar.roll=String(ui.ar.q||'').trim();ui.ar.m='all';render();}break;
+    case 'eryear':if(ui.er){ui.er.year=t.getAttribute('data-v');if(ui.er.roll)ui.er.roll=String(ui.er.q||'').trim();render();}break;
+    case 'erprint':window.print();break;
+    case 'eeopen':startExamEntry(t.getAttribute('data-cid'),ui.ex);break;
+    case 'eesave':saveExamEntry();break;
+    case 'notifopen':{var nex=t.getAttribute('data-eid');ui.ex=nex;startExamEntry(t.getAttribute('data-cid'),nex);break;}
+    case 'expass':{var pe=examById(t.getAttribute('data-id'));if(!pe||!isMgr())break;ui.exf=ui.exf||{name:'',open:true,del:''};ui.exf.pe=ui.exf.pe===pe.id?'':pe.id;ui.exf.peVal=String(pe.pass);render();var pei=document.getElementById('exPassEdit');if(pei){pei.focus();pei.select();}break;}
+    case 'expasssave':savePass(t.getAttribute('data-id'));break;
+    case 'expasscancel':if(ui.exf){ui.exf.pe='';render();}break;
+    case 'eecancel':if(ui.ee){ui.ee.confirm=false;render();}break;
+    case 'eeprint':window.print();break;
+    case 'eeabs':{var EA=ui.ee,sa=t.getAttribute('data-sid');if(!EA||!(sa in EA.marks))break;
+      EA.marks[sa]=parseMark(EA.marks[sa],0).v==='A'?'':'A';EA.dirty=true;EA.warned=false;render();
+      if(EA.marks[sa]===''){var ia=document.querySelector('[data-ee="'+sa+'"]');if(ia)ia.focus();}break;}
+    case 'eeabsall':{var EB=ui.ee;if(!EB)break;var nb=0;Object.keys(EB.marks).forEach(function(k){if(String(EB.marks[k]).trim()===''){EB.marks[k]='A';nb++;}});
+      if(!nb){toast('No blank students.');break;}EB.dirty=true;EB.warned=false;render();toast(nb+' student'+(nb===1?'':'s')+' marked absent. Press Save to keep it.');break;}
+    case 'eeback':{var EE=ui.ee;if(EE&&EE.dirty&&!EE.warned){EE.warned=true;toast('You have unsaved changes. Tap Back again to discard them.');break;}ui.ee=null;ui.view=ui.ex?'exam':'exams';render();break;}
     case 'amadd':addMonth();break;
     case 'amdel':{if(!isMgr())break;var dm=t.getAttribute('data-m');ui.amf=ui.amf||{m:'',open:true,del:''};if(ui.amf.del===dm)deleteMonth(dm);else{ui.amf.del=dm;render();}break;}
     case 'attback':ui.view='att';render();break;
-    case 'attopen':startEntry(t.getAttribute('data-cid'),t.getAttribute('data-m')||ui.am||curMonth());break;
+    case 'attopen':if(attHidden())break;startEntry(t.getAttribute('data-cid'),t.getAttribute('data-m')||ui.am||curMonth());break;
     case 'aeback':{var AE=ui.ae;if(AE&&AE.dirty&&!AE.warned){AE.warned=true;toast('You have unsaved changes. Tap Back again to discard them.');break;}ui.ae=null;ui.view=ui.am?'attmonth':'att';render();break;}
     case 'aesave':saveEntry();break;
     case 'aefill':{var AF=ui.ae,cf=AF&&S.classes[AF.cid];var df=parseInt(AF&&AF.del,10);if(!cf)break;if(!(df>0)){toast('Enter the lectures delivered first.');break;}cf.students.forEach(function(st){AF.att[st.id]=String(df);});AF.dirty=true;AF.warned=false;render();break;}
@@ -2000,6 +2659,8 @@ document.addEventListener('click',function(e){
       c.students.concat(add).forEach(function(s){have[s.roll]=1;});
       gr2.list.forEach(function(r2){if(!have[r2]){have[r2]=1;add.push({id:newId(),roll:r2,name:''});}});
       if(!add.length){toast('Type, paste or generate at least one student.');break;}
+      var ridx=rollSections(yearOf(c.name)),clash=add.filter(function(s){return rollElsewhere(ridx,s.roll,c.name).length;});
+      if(clash.length){toast('Roll number'+(clash.length===1?' ':'s ')+clash.slice(0,5).map(function(s){return s.roll;}).join(', ')+(clash.length>5?'…':'')+(clash.length===1?' is':' are')+' already in '+secLabel(rollElsewhere(ridx,clash[0].roll,c.name)[0])+'. To move students between sections, use Add students on the section in Classes.');break;}
       add.forEach(function(s){s.idx=c.nextIdx++;});
       c.students=c.students.concat(add);dbAddStudents(c,add);ui.addText='';resetGen();render();
       toast(add.length+' student'+(add.length===1?'':'s')+' added.');break;}
@@ -2009,11 +2670,11 @@ document.addEventListener('click',function(e){
       else ui.confirm=key;
       render();break;}
     case 'delclass':
-      if(ui.confirm==='class'){var hadSt=c.students.length;ui.confirm=null;if(removeRegs([c])){ui.view=ui.lastTop||'home';ui.cid=null;render();toast(hadSt?'Register deleted. Its students and attendance are kept under Deleted in Classes.':'Register deleted.');}else render();}
+      if(ui.confirm==='class'){ui.confirm=null;if(removeRegs([c])){ui.view=ui.lastTop||'home';ui.cid=null;render();toast('Register deleted.');}else render();}
       else{ui.confirm='class';render();}
       break;
     case 'exportcsv':exportCsv();break;
-    case 'mxdo':exportMonth();break;
+    case 'mxdo':if(!attHidden())exportMonth();break;
     case 'mxlock':toggleMonth();break;
   }
 });
@@ -2022,6 +2683,9 @@ document.addEventListener('keydown',function(e){
   if(e.key==='Enter'&&e.target&&e.target.id==='pgSubIn'&&ui.pg){e.preventDefault();pgAddSubs();}
   if(e.key==='Enter'&&e.target&&e.target.id==='pgName'&&ui.pg){e.preventDefault();pgSave();}
   if(e.key==='Enter'&&e.target&&(e.target.id==='ceSec'||e.target.id==='ceOther')&&ui.ce){e.preventDefault();saveClassEdit();}
+  if(e.key==='Enter'&&e.target&&e.target.id==='erQ'&&ui.er){e.preventDefault();erGo();}
+  if(e.key==='Enter'&&e.target&&(e.target.id==='asRoll'||e.target.id==='asName')&&ui.as){e.preventDefault();if(e.target.id==='asRoll'){var an=document.getElementById('asName');if(an)an.focus();}else addOneStudent();}
+  if(e.key==='Enter'&&e.target&&e.target.id==='arQ'&&ui.ar){e.preventDefault();arGo();}
   if(e.key==='Escape'&&ui.ce){ui.ce=null;render();}
 });
 document.addEventListener('input',function(e){
@@ -2029,6 +2693,15 @@ document.addEventListener('input',function(e){
   if(si!=null&&ui.draft){var sx=ui.draft.sections[+si];if(!sx)return;sx[t.getAttribute('data-f')]=t.value;return;}
   if(ui.ae&&t.getAttribute&&t.getAttribute('data-ae')!=null){ui.ae.att[t.getAttribute('data-ae')]=t.value;ui.ae.dirty=true;ui.ae.warned=false;aeRefresh();return;}
   if(ui.ae&&t.id==='aeDel'){ui.ae.del=t.value;ui.ae.dirty=true;ui.ae.warned=false;aeRefresh();return;}
+  if(ui.ee&&t.getAttribute&&t.getAttribute('data-ee')!=null){ui.ee.marks[t.getAttribute('data-ee')]=t.value;ui.ee.dirty=true;ui.ee.warned=false;eeRefresh();return;}
+  if(ui.ee&&t.id==='eeTotal'){ui.ee.total=t.value;ui.ee.dirty=true;ui.ee.warned=false;eeRefresh();return;}
+  if(ui.exf&&t.id==='exName'){ui.exf.name=t.value;return;}
+  if(ui.exf&&t.id==='exPass'){ui.exf.pass=t.value;return;}
+  if(ui.exf&&t.id==='exPassEdit'){ui.exf.peVal=t.value;return;}
+  if(ui.er&&t.id==='erQ'){ui.er.q=t.value;return;}
+  if(ui.ar&&t.id==='arQ'){ui.ar.q=t.value;return;}
+  if(ui.ar&&t.id==='arM'){ui.ar.m=t.value;render();return;}
+  if(t.id==='erEx'){ui.erEx=t.value;render();return;}
   switch(t.id){
     case 'loginEmail':ui.loginEmail=t.value;break;
     case 'loginPass':ui.loginPass=t.value;break;
@@ -2043,7 +2716,9 @@ document.addEventListener('input',function(e){
     case 'nsIn':if(ui.ns){ui.ns.text=t.value;var nc=document.getElementById('nsCount');if(nc){var k=t.value.trim()?parseStudents(t.value,[]).length:0;nc.textContent=k?k+' student'+(k===1?'':'s')+' found.':'Pasting two columns from Excel or Sheets works too.';}}break;
     case 'pgName':if(ui.pg)ui.pg.name=t.value;break;
     case 'pgSubIn':if(ui.pg)ui.pg.subIn=t.value;break;
-    case 'asIn':if(ui.as){ui.as.text=t.value;var ac=document.getElementById('asCount');if(ac)ac.textContent=asCountText();}break;
+    case 'asRoll':if(ui.as)ui.as.roll=t.value;break;
+    case 'asName':if(ui.as)ui.as.name=t.value;break;
+    case 'asIn':if(ui.as){ui.as.text=t.value;if(ui.as.moves){ui.as.moves=null;var amb=document.getElementById('asMoves');if(amb)amb.remove();}var ac=document.getElementById('asCount');if(ac)ac.textContent=asCountText();}break;
     case 'ceOther':if(ui.ce)ui.ce.other=t.value;break;
     case 'tpName':ui.tp.name=t.value;break;
     case 'tpDes':ui.tp.des=t.value;break;
@@ -2084,9 +2759,10 @@ document.addEventListener('change',function(e){
   if(t.getAttribute&&t.getAttribute('data-qsub')!=null){var qd=qaState();if(t.checked)qd.subs[t.getAttribute('data-qsub')]=1;else delete qd.subs[t.getAttribute('data-qsub')];render();return;}
   if(t.id==='taFrom'&&ui.ta){ui.ta.from=t.value;return;}
   if(t.getAttribute&&t.getAttribute('data-nsub')!=null&&ui.ns){var sl=classSubjects(ui.ns.head)[+t.getAttribute('data-nsub')];if(sl!=null){ui.ns.skip[sl.toLowerCase()]=!t.checked;}return;}
+  if(f==='esshift'&&ui.es&&isMgr()){esEdit(t.getAttribute('data-roll'),f,t.value);toast('Roll '+t.getAttribute('data-roll')+' is now '+t.value+'.');return;}
   if((f==='esroll'||f==='esname')&&ui.es&&isMgr()){var v0=t.value.trim();if(f==='esroll'&&!v0){t.value=t.getAttribute('data-roll');return;}if(esEdit(t.getAttribute('data-roll'),f,v0))render();return;}
-  if(t.id==='asSec'&&ui.as){ui.as.sec=t.value;resetGen();render();return;}
-  if(t.id==='mgTo'&&ui.mg){ui.mg.to=t.value;render();return;}
+  if(t.id==='asShift'&&ui.as){ui.as.shift=t.value;render();return;}
+  if(t.id==='asSec'&&ui.as){ui.as.sec=t.value;ui.as.moves=null;resetGen();render();return;}
   if(t.id==='ceProg'&&ui.ce){ui.ce.prog=t.value;render();return;}
   if(t.id==='tpReg'){ui.tp.cid=t.value;return;}
   if(t.id==='tpRegFree'){ui.tp.rfree=t.checked;var rf=regPicks(activeClasses(),t.checked);if(rf.length===1)ui.tp.cid=rf[0].id;render();return;}
@@ -2095,6 +2771,7 @@ document.addEventListener('change',function(e){
   if(t.id==='admTeacher'){ui.adm.teacher=t.value;render();return;}
   if(t.id==='amNew'&&ui.amf){ui.amf.m=t.value;return;}
   if(t.id==='amOpen'&&ui.amf){ui.amf.open=t.checked;return;}
+  if(t.id==='exOpen'&&ui.exf){ui.exf.open=t.checked;return;}
   if(t.id==='mxSel'){ui.mx=t.value;render();return;}
   if(t.id==='periodSel'){ui.period=t.value;render();return;}
   if(t.id==='shortOnly'){ui.shortOnly=t.checked;render();return;}
@@ -2113,6 +2790,19 @@ document.addEventListener('change',function(e){
   if(f==='cleave'){c.leaveAsPresent=t.checked;dbUpdateClass(c);return;}
 });
 document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')flushDays();});
+/* Student reports always print on one A4 page: lay the page out at print width, measure it,
+   and scale it down to fit. Marks sheets and other pages print normally. */
+var PRINT_W=718,PRINT_H=1040;
+function fitPrint(){
+  if(ui.view!=='exreport'&&ui.view!=='attreport')return;
+  var m=document.querySelector('.main');if(!m)return;
+  document.documentElement.classList.add('printfit');m.style.zoom='';
+  var z=Math.min(1,PRINT_H/Math.max(1,m.scrollHeight),PRINT_W/Math.max(1,m.scrollWidth));
+  m.style.zoom=String(Math.floor(z*1000)/1000);
+}
+function unfitPrint(){var m=document.querySelector('.main');if(m)m.style.zoom='';document.documentElement.classList.remove('printfit');}
+window.addEventListener('beforeprint',fitPrint);
+window.addEventListener('afterprint',unfitPrint);
 window.addEventListener('pagehide',flushDays);
 
 /* ---------- start ---------- */
