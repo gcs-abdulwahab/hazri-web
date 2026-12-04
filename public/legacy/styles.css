@@ -359,3 +359,11 @@ html.printfit .tbl-wrap{overflow:visible!important}
 .er-axis .er-track span:last-child{transform:translateX(-100%)}
 @media (max-width:700px){.er-row{grid-template-columns:96px minmax(0,1fr) 56px}}
 html.printfit .er-row{grid-template-columns:120px minmax(0,1fr) 56px}
+
+/* Sections manager area */
+.sec-card{width:100%;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:grid;gap:8px}
+.sec-card:hover{border-color:var(--accent)}
+.tchip-list{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.chip.blue{background:var(--accent-tint);color:var(--accent)}
+.sec-header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
+
