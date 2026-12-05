@@ -31,7 +31,7 @@ function stuInfoOpen(cid,roll){
       '<label class="lbl">Student name<input class="field" name="name" dir="auto" maxlength="100" autocomplete="off" value="'+esc(d.name)+'"></label>'+
       '<label class="lbl">Father name<input class="field" name="father" dir="auto" maxlength="100" autocomplete="off" value="'+esc(d.father_name)+'"></label>'+
       '<label class="lbl">Father phone<input class="field mono" name="phone" type="tel" inputmode="tel" maxlength="20" autocomplete="off" placeholder="03001234567" value="'+esc(d.father_phone)+'"></label>'+
-      '<p class="hint" style="margin:0">Saved for this student in every subject of the section.'+(d.updated_by?' Last changed by '+esc(teacherLabel(d.updated_by))+(d.updated_at?' · '+esc(fmtShort(String(d.updated_at).slice(0,10))):'')+'.':'')+'</p>'+
+      '<p class="hint" style="margin:0">Saved for this student in every subject of the section.'+(d.updated_by?' Last changed by '+esc(teacherLabel(d.updated_by))+(d.updated_at?' · '+esc(fmtWhen(d.updated_at)):'')+'.':'')+'</p>'+
       '<p class="hint warn" data-dlg="msg" role="status" style="margin:0"></p>'+
       '<div class="row"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-dlg="close">Cancel</button></div></form>';
     var f=stuDlg.querySelector('[name="name"]');if(f)f.focus();
@@ -64,7 +64,7 @@ function stuInfoSave(){
     /* keep the name in step on every register of the section that is loaded here */
     var c0=S.classes[cid],sec=c0&&c0.name,k=rkey(roll);
     if(sec)(ui.fi||(ui.fi={}))[sec+'|'+k]={loaded:true,father:father};
-    Object.keys(S.classes).forEach(function(id){var c=S.classes[id];if(c.name!==sec)return;c.students.forEach(function(st){if(rkey(st.roll)===k)st.name=name;});});
+    Object.keys(S.classes).forEach(function(id){var c=S.classes[id];if(c.name!==sec)return;c.students.forEach(function(st){if(rkey(st.roll)===k){st.name=name;st.father=father;st.phone=phone;}});});
     stuDlg.close();toast('Saved the details of roll '+roll+'.');render();
   },function(e){delete fm.dataset.busy;console.error(e);msg.textContent='Could not save. Check your connection and try again.';});
 }
@@ -84,6 +84,45 @@ var NAMES={P:'Present',A:'Absent',L:'Leave'};
 
 /* ---------- state ---------- */
 var S={classes:{},att:{}};
+/* ---------- shift: Morning or Evening, chosen in the menu, remembered on this device (Morning by default) ----------
+   Every class's .students shows only the chosen shift's students, so all pages, stats, reports and Excel follow it.
+   allOf(c) is always the whole register: used wherever the full list matters (roll numbers, merging, duplicates)
+   and when saving, so marks and attendance of the other shift are never lost. */
+var SHIFT=(function(){try{return localStorage.getItem('gcs-shift')==='Evening'?'Evening':'Morning';}catch(e){return 'Morning';}})();
+var SHIFT_GEN=0;
+function shiftOk(s){return SHIFT==='all'||(s.shift==='Evening'?'Evening':'Morning')===SHIFT;}
+function wrapClass(c){
+  if(!c||c.__w)return;
+  var w={all:c.students||[],key:'',cache:null};
+  Object.defineProperty(c,'__w',{value:w,enumerable:false});
+  Object.defineProperty(c,'students',{configurable:true,enumerable:true,
+    get:function(){
+      if(SHIFT==='all')return w.all;
+      var k=SHIFT+'|'+SHIFT_GEN+'|'+w.all.length;
+      if(w.key!==k){w.key=k;w.cache=w.all.filter(shiftOk);}
+      return w.cache;},
+    set:function(v){
+      /* Code changes the visible list; keep the other shift's students as they were. */
+      w.all=SHIFT==='all'?v:w.all.filter(function(s){return !shiftOk(s);}).concat(v).sort(function(a,b){return a.idx-b.idx;});
+      w.key='';}});
+}
+function wrapAll(){var cs=S.classes||{};for(var k in cs)if(!cs[k].__w)wrapClass(cs[k]);}
+function allOf(c){return c?(c.__w?c.__w.all:(c.students||[])):[];}
+function setAll(c,list){if(c.__w){c.__w.all=list;c.__w.key='';}else c.students=list;}
+function setShift(v){
+  SHIFT=v==='Evening'?'Evening':'Morning';SHIFT_GEN++;
+  try{localStorage.setItem('gcs-shift',SHIFT);}catch(e){}
+  render();
+}
+function shiftSeg(){
+  return '<div class="seg shiftseg noprint" role="group" aria-label="Shift" title="Show students of this shift everywhere">'+[['Morning','Morning'],['Evening','Evening']].map(function(o){
+    return '<button data-act="shift" data-v="'+o[0]+'" aria-pressed="'+(SHIFT===o[0])+'">'+o[1]+'</button>';}).join('')+'</div>';
+}
+function shiftNote(what){
+  var other=SHIFT==='Morning'?'Evening':'Morning';
+  return '<p class="hint noprint" role="status">'+esc(shiftWord())+': '+esc(what)+' with only '+other.toLowerCase()+' students are hidden. Switch to <button class="linkbtn" data-act="shift" data-v="'+other+'">'+other+'</button> to see them. New sections with no students yet show in both.</p>';
+}
+function shiftWord(){return SHIFT==='all'?'':SHIFT==='Morning'?'Morning shift':'Evening shift';}
 var ui={auth:'loading',email:'',userId:null,authError:'',loading:false,loadError:'',
   view:'home',cid:null,tab:'mark',mode:'tap',date:todayISO(),period:'all',shortOnly:false,
   quick:'',qWho:'present',qOthers:true,save:'idle',confirm:null,lastKey:'',
@@ -107,13 +146,76 @@ function mtOf(cid,m){return (S.mt&&S.mt[cid]&&S.mt[cid][m])||null;}
 function monthOpen(m){return !!(S.months&&S.months[m]);}
 function seesAllMonths(){return isMgr()||!!ui.admin;}
 /* The registrar or super admin can hide Attendance from teachers (app_settings.attendance_hidden). Admins always see it. */
-function attHidden(){return !!S.attHidden&&!ui.admin;}
+/* Settings → Attendance (app_settings.attendance_off): when off, attendance and every attendance report are hidden from everyone, admins included. */
+function attOff(){return S.attOff===true;}
+function attHidden(){return attOff()||(!!S.attHidden&&!ui.admin);}
 function setAttHidden(v){
   if(!isMgr())return;S.attHidden=v;
   run(async function(){chk(await sb.from('app_settings').upsert({key:'attendance_hidden',value:v,updated_by:ui.email,updated_at:new Date().toISOString()},{onConflict:'key'}));});
   render();toast(v?'Attendance is now hidden from teachers.':'Attendance is now shown to teachers.');
 }
 function monthVisible(m){return seesAllMonths()||monthOpen(m);}
+/* ---------- Theme: follow the device, or always Light / always Dark. Saved on this device only. ---------- */
+var THEME_KEY='gcs-theme';
+function themePref(){try{var v=localStorage.getItem(THEME_KEY);return v==='light'||v==='dark'?v:'system';}catch(e){return 'system';}}
+function applyTheme(p){var r=document.documentElement;if(p==='light'||p==='dark')r.setAttribute('data-theme',p);else r.removeAttribute('data-theme');}
+function setTheme(p){try{if(p==='system')localStorage.removeItem(THEME_KEY);else localStorage.setItem(THEME_KEY,p);}catch(e){}applyTheme(p);render();}
+applyTheme(themePref());
+/* Paper is white: always print with the light colours. */
+window.addEventListener('beforeprint',function(){document.documentElement.setAttribute('data-theme','light');});
+window.addEventListener('afterprint',function(){applyTheme(themePref());});
+/* ---------- Settings (registrar, super admin): college-wide switches kept in app_settings ---------- */
+function settingSwitch(act,on,label,busy){
+  return '<button type="button" class="switch" role="switch" aria-checked="'+on+'" aria-label="'+esc(label)+'" data-act="'+act+'"'+(busy?' disabled':'')+'><span class="switch-knob"></span><span class="switch-txt">'+(busy?'…':on?'On':'Off')+'</span></button>';
+}
+function settingRow(title,text,sw){
+  return '<section class="card"><div class="row" style="justify-content:space-between;align-items:center;gap:16px"><div style="flex:1;min-width:220px"><h3 style="margin:0 0 4px">'+title+'</h3><p class="hint" style="margin:0">'+text+'</p></div>'+sw+'</div></section>';
+}
+function viewSettings(){
+  if(!isMgr()){ui.view='home';return viewMain();}
+  var h=topbar('Settings','College-wide options for teachers',false),wait=loadingBody();
+  if(wait)return h+wait;
+  if(ui.noSettings)return h+'<section class="empty"><h2>Settings are not available yet</h2><p class="muted">Run app-settings.sql in Supabase first.</p></section>';
+  var lock=marksLocked(),busy=!!ui.setBusy;
+  h+='<div class="stack">';
+  h+=settingRow('Lock submitted marks',lock?
+      '<b>On.</b> A teacher submits marks once. To change them, they send a request and you approve it.':
+      '<b>Off.</b> Teachers can change their own subjects’ marks at any time while the exam is open. Closing an exam still locks it.',
+    settingSwitch('marklock',lock,'Lock submitted marks',busy==='marklock'));
+  var off=attOff();
+  h+=settingRow('Attendance',off?
+      '<b>Off.</b> Attendance, Attendance report and Reports are hidden from everyone, you included. Nothing is deleted: turn it on to bring them back.':
+      '<b>On.</b> Attendance, Attendance report and Reports are available.',
+    settingSwitch('attoff',!off,'Attendance and attendance reports',busy==='attoff'));
+  if(!off)h+=settingRow('Attendance for teachers',S.attHidden?
+      '<b>Hidden.</b> Teachers cannot see Attendance or enter totals. Admins still can.':
+      '<b>Shown.</b> Teachers see the months you open under Attendance.',
+    settingSwitch('attshow',!S.attHidden,'Show attendance to teachers',false));
+  h+=demoCard();
+  var tp=themePref();
+  h+=settingRow('Theme','Light or dark colours on this device. <b>Device</b> follows the computer or phone setting.',
+    '<div class="seg" role="group" aria-label="Theme" style="min-width:240px">'+[['system','Device'],['light','Light'],['dark','Dark']].map(function(o){
+      return '<button data-act="theme" data-v="'+o[0]+'" aria-pressed="'+(tp===o[0])+'">'+o[1]+'</button>';}).join('')+'</div>');
+  return h+'</div>';
+}
+async function setAttOff(off){
+  if(!isMgr()||ui.setBusy)return;
+  ui.setBusy='attoff';render();
+  var r=await sb.from('app_settings').upsert({key:'attendance_off',value:off,updated_by:ui.email,updated_at:new Date().toISOString()},{onConflict:'key'});
+  ui.setBusy=false;
+  if(r.error){console.error(r.error);render();toast('Not changed: '+(r.error.message||'the connection failed')+'.');return;}
+  S.attOff=off;if(off)ui.ae=null;render();
+  toast(off?'Attendance and attendance reports are turned off for everyone.':'Attendance and attendance reports are back on.');
+}
+async function setMarksLock(v){
+  if(!isMgr()||ui.setBusy)return;
+  ui.setBusy='marklock';render();
+  var r=await sb.from('app_settings').upsert({key:'marks_lock',value:v,updated_by:ui.email,updated_at:new Date().toISOString()},{onConflict:'key'});
+  ui.setBusy=false;
+  if(r.error){console.error(r.error);render();toast('Not changed: '+(r.error.message||'the connection failed')+'.');return;}
+  S.marksLock=v;render();
+  toast(v?'Submitted marks are locked. Teachers need your approval to change them.':'Marks are unlocked. Teachers can change their marks while the exam is open.');
+}
 function isMine(c){return ui.noAssign||(c.assign||[]).some(function(a){return a.email===ui.email;});}
 function canEditMonth(c,m){return isMgr()||(monthOpen(m)&&isMine(c));}
 function sessionMonths(){
@@ -224,7 +326,7 @@ function viewAttMonth(){
 }
 function startEntry(cid,m){
   var c=S.classes[cid];if(!c)return;var e=mtOf(cid,m),att={};
-  c.students.forEach(function(st){var v=e&&e.att[st.id];att[st.id]=v==null?'':String(v);});
+  allOf(c).forEach(function(st){var v=e&&e.att[st.id];att[st.id]=v==null?'':String(v);});
   ui.ae={cid:cid,m:m,del:e&&e.delivered?String(e.delivered):'',att:att,dirty:false,warned:false};
   ui.cid=cid;ui.am=m;ui.view='attentry';window.scrollTo(0,0);render();
 }
@@ -250,7 +352,7 @@ function viewAttEntry(){
   if(!c.students.length)return h+'<section class="empty"><h2>No students yet</h2><p class="muted">Students are added by the registrar from Classes.</p></section></div>';
   h+='<section class="card"><div class="row" style="align-items:flex-end"><label class="lbl" style="flex:1;min-width:180px">Lectures delivered in '+esc(fmtMonth(m))+'<input class="field mono" id="aeDel" type="number" inputmode="numeric" min="0" max="500" value="'+esc(E.del)+'"'+(ro?' disabled':'')+'></label>'+
     (ro?'':'<button class="btn" data-act="aefill">Everyone attended all</button>')+'</div>'+
-    '<p class="hint" id="aeSum">'+esc(aeSummary(c,E))+'</p>'+(e&&e.by?'<p class="hint">Last saved by '+esc(teacherLabel(e.by))+(e.at?' · '+esc(fmtShort(e.at.slice(0,10))):'')+'</p>':'')+'</section>';
+    '<p class="hint" id="aeSum">'+esc(aeSummary(c,E))+'</p>'+(e&&e.by?'<p class="hint">Last saved by '+esc(teacherLabel(e.by))+(e.at?' · '+esc(fmtWhen(e.at)):'')+'</p>':'')+'</section>';
   h+='<div class="tbl-wrap"><table><thead><tr><th>Student</th><th>Attended</th><th>%</th></tr></thead><tbody>'+c.students.map(function(st,i){
     var pc=aePct(E,st.id,thr);
     return '<tr><td class="nm" dir="auto">'+rollBtn(c.id,st.roll)+' '+esc(st.name)+'</td><td><input class="field mono" style="width:90px" type="number" inputmode="numeric" min="0" data-ae="'+esc(st.id)+'" data-i="'+i+'" value="'+esc(E.att[st.id])+'" aria-label="Lectures attended by '+esc(st.name||st.roll)+'"'+(ro?' disabled':'')+'></td><td class="mono" id="aep'+i+'"><b class="'+pc.cls+'">'+esc(pc.t)+'</b></td></tr>';
@@ -278,6 +380,8 @@ function saveEntry(){
     var newV=att[st.id]==null?'':String(att[st.id]);
     if(oldV!==newV)changes[st.id]=(newV===''?null:parseInt(newV,10));
   });
+  /* Keep the other shift's saved values in the local copy (only changes are sent to the database). */
+  allOf(c).forEach(function(st){if(!shiftOk(st)&&oldAtt[st.id]!=null)att[st.id]=oldAtt[st.id];});
   var row={delivered:d,att:att,by:ui.email,at:new Date().toISOString()},cid=c.id,m=E.m;
   (S.mt[cid]||(S.mt[cid]={}))[m]=row;E.dirty=false;
   run(async function(){chk(await sb.rpc('save_month',{p_class:cid,p_month:m,p_delivered:d,p_changes:changes}));});
@@ -287,8 +391,68 @@ function saveEntry(){
 function examById(id){return (S.exams||[]).filter(function(x){return x.id===id;})[0]||null;}
 function emOf(cid,eid){return (S.em&&S.em[cid]&&S.em[cid][eid])||null;}
 function examVisible(ex){return !!ex&&(seesAllMonths()||ex.open);}
-/* Teachers submit marks once: after saving, only the registrar or super admin can change them. */
-function canEditExam(c,ex){return !!ex&&(isMgr()||(ex.open&&isMine(c)&&!emOf(c.id,ex.id)));}
+/* Teachers submit marks once: after saving, only the registrar or super admin can change them,
+   unless the registrar approved the teacher's change request (then the teacher may resubmit once). */
+/* Settings → "Lock submitted marks" (app_settings.marks_lock, on by default). Off: teachers can change their marks any time the exam is open. */
+function marksLocked(){return S.marksLock!==false;}
+function canEditExam(c,ex){return !!ex&&(isMgr()||(ex.open&&isMine(c)&&(!emOf(c.id,ex.id)||!marksLocked()||mcrApproved(c.id,ex.id))));}
+/* ---------- requests to change submitted marks ---------- */
+function mcrList(cid,eid){return (S.mcr||[]).filter(function(r){return r.class_id===cid&&r.exam_id===eid;});}
+function mcrOpen(cid,eid){return mcrList(cid,eid).filter(function(r){return r.status==='pending'||r.status==='approved';})[0]||null;}
+function mcrApproved(cid,eid){var r=mcrOpen(cid,eid);return !!r&&r.status==='approved'&&r.requested_by===ui.email;}
+function mcrPending(){return (S.mcr||[]).filter(function(r){return r.status==='pending'&&S.classes[r.class_id]&&examById(r.exam_id);});}
+/* Date and time of a saved change, in local time, e.g. "5 Dec 2026, 8:37 pm". */
+function fmtWhen(iso){
+  if(!iso)return '';var d=new Date(iso);if(isNaN(d))return fmtShort(String(iso).slice(0,10));
+  return d.toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})+', '+d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',hour12:true}).toLowerCase();
+}
+function mcrWhen(iso){return fmtWhen(iso);}
+/* Teacher, marks submitted: ask the registrar, or see where the request stands. */
+function mcrTeacherBox(c,ex){
+  if(ui.noMcr)return '<p class="hint warn noprint" role="status">Marks are submitted. Only the registrar can change them now. You can still print them.</p>';
+  var op=mcrOpen(c.id,ex.id),last=mcrList(c.id,ex.id)[0],F=ui.mcrf&&ui.mcrf.key===c.id+'|'+ex.id?ui.mcrf:null;
+  if(op&&op.status==='pending')return '<section class="card noprint"><p class="hint warn" role="status" style="margin:0"><b>Change requested.</b> You asked the registrar on '+esc(mcrWhen(op.created_at))+' to change these marks: “'+esc(op.reason)+'”. You can change them once the registrar approves. You can still print them.</p></section>';
+  var s='<section class="card noprint">';
+  if(last&&last.status==='declined')s+='<p class="hint warn" role="status">The registrar declined your request of '+esc(mcrWhen(last.created_at))+(last.decision_note?': “'+esc(last.decision_note)+'”':'')+'.</p>';
+  s+='<p class="hint" style="margin-top:0">Marks are submitted. To change them, ask the registrar. Once approved, you can change and resubmit them one time. You can still print them.</p>';
+  if(!F)return s+'<div class="row"><button class="btn small" data-act="mcrform" data-cid="'+esc(c.id)+'" data-eid="'+esc(ex.id)+'">Request a change</button></div></section>';
+  return s+'<label class="lbl">What needs to change, and why?<textarea class="field" id="mcrReason" rows="3" maxlength="500" placeholder="e.g. Roll 12 was entered as 3 instead of 33.">'+esc(F.reason)+'</textarea></label>'+
+    (F.msg?'<p class="hint warn" role="alert">'+esc(F.msg)+'</p>':'')+
+    '<div class="row"><button class="btn primary small" data-act="mcrsend" data-cid="'+esc(c.id)+'" data-eid="'+esc(ex.id)+'"'+(F.busy?' disabled':'')+'>'+(F.busy?'Sending…':'Send request to registrar')+'</button><button class="btn small" data-act="mcrformx">Cancel</button></div></section>';
+}
+/* Registrar: one pending request, with Approve / Decline. */
+function mcrDecideRow(r,withLink){
+  var c=S.classes[r.class_id],ex=examById(r.exam_id),D=ui.mcrd||{};
+  return '<li style="display:block;padding:10px 0"><b>'+esc(teacherLabel(r.requested_by))+'</b> <span class="hint">'+esc(r.requested_by)+' · '+esc(mcrWhen(r.created_at))+'</span>'+
+    (withLink&&c&&ex?'<br><span class="hint">'+esc(ex.name)+' · '+esc(c.subject||'Register')+' · '+esc(secLabel(c.name))+'</span>':'')+
+    '<p style="margin:6px 0">“'+esc(r.reason)+'”</p>'+
+    '<div class="row" style="gap:6px">'+(withLink&&c&&ex?'<button class="btn small" data-act="notifopen" data-cid="'+esc(r.class_id)+'" data-eid="'+esc(r.exam_id)+'">Open the marks</button>':'')+
+    '<button class="btn small primary" data-act="mcrok" data-id="'+esc(r.id)+'"'+(D[r.id]?' disabled':'')+'>Approve</button>'+
+    '<button class="btn small danger" data-act="mcrno" data-id="'+esc(r.id)+'"'+(D[r.id]?' disabled':'')+'>Decline</button></div></li>';
+}
+function mcrMgrCard(list,title,withLink){
+  if(!list.length)return '';
+  return '<section class="card noprint"><h3 style="margin:0">'+esc(title)+' <span class="chip A">'+list.length+'</span></h3><p class="hint" style="margin:4px 0 0">If you approve, the teacher can change and resubmit the marks once. You will be notified of every mark they change.</p><ul class="list">'+list.map(function(r){return mcrDecideRow(r,withLink);}).join('')+'</ul></section>';
+}
+async function mcrSend(cid,eid){
+  var F=ui.mcrf;if(!F||F.busy)return;var why=String(F.reason||'').trim();
+  if(!why){F.msg='Write what needs to change and why.';render();var ta=document.getElementById('mcrReason');if(ta)ta.focus();return;}
+  F.busy=true;F.msg='';render();
+  var r=await sb.rpc('request_marks_change',{p_class:cid,p_exam:eid,p_reason:why});
+  F.busy=false;
+  if(r.error){F.msg=r.error.message||'Could not send the request.';return render();}
+  S.mcr=[{id:r.data,class_id:cid,exam_id:eid,requested_by:ui.email,reason:why,status:'pending',created_at:new Date().toISOString()}].concat(S.mcr||[]);
+  ui.mcrf=null;render();toast('Request sent. You can change the marks once the registrar approves.');
+}
+async function mcrDecide(id,ok){
+  var r=(S.mcr||[]).filter(function(x){return x.id===id;})[0];if(!r||!isMgr())return;
+  ui.mcrd=ui.mcrd||{};if(ui.mcrd[id])return;ui.mcrd[id]=1;render();
+  var res=await sb.rpc('decide_marks_change',{p_id:id,p_approve:ok,p_note:null});
+  delete ui.mcrd[id];
+  if(res.error){toast(res.error.message||'Could not save the decision.');return render();}
+  r.status=ok?'approved':'declined';r.decided_by=ui.email;r.decided_at=new Date().toISOString();
+  render();toast((ok?'Approved. ':'Declined. ')+teacherLabel(r.requested_by)+' has been notified.');
+}
 function visibleExams(){return (S.exams||[]).filter(examVisible);}
 function markNum(v){return typeof v==='number'?v:null;}
 function exStatus(c,ex){
@@ -297,6 +461,49 @@ function exStatus(c,ex){
   var filled=0,got=0,max=0;
   c.students.forEach(function(st){var v=e.marks[st.id];if(v==null||v==='')return;filled++;if(markNum(v)!=null){got+=v;max+=e.total;}});
   return {state:n>0&&filled===n?'done':'part',filled:filled,n:n,got:got,max:max};
+}
+/* Saved-marks statistics for one register: total, highest / average / lowest, pass / fail / absent, top scorer. */
+function exStats(c,ex){
+  var e=emOf(c.id,ex.id);if(!e||!c.students.length)return null;
+  var pm=passOf(ex),tot=e.total||0,r={total:tot,n:c.students.length,took:0,pass:0,fail:0,abs:0,none:0,sum:0,hi:null,lo:null,top:null,dist:0,vals:[]};
+  c.students.forEach(function(st){var v=e.marks[st.id];
+    if(v==null||v===''){r.none++;return;}if(v==='A'){r.abs++;return;}
+    v=+v;r.took++;r.sum+=v;r.vals.push(v);
+    if(r.hi==null||v>r.hi){r.hi=v;r.top=st;}if(r.lo==null||v<r.lo)r.lo=v;
+    var pc=tot?v/tot*100:0;if(pc>=pm)r.pass++;else r.fail++;if(pc>=80)r.dist++;});
+  r.avg=r.took?r.sum/r.took:null;r.avgPct=r.took&&tot?r.avg/tot*100:null;r.passRate=r.took?r.pass/r.took*100:null;
+  var s=r.vals.slice().sort(function(a,b){return a-b;}),m=s.length;r.median=m?(m%2?s[(m-1)/2]:(s[m/2-1]+s[m/2])/2):null;
+  return r;
+}
+function fmtMk(v){return v==null?'–':String(Math.round(v*10)/10);}
+/* One line of stats under a subject, plus a pass / fail / absent bar. */
+function exStatsLine(c,ex){
+  var r=exStats(c,ex);if(!r||!r.took&&!r.abs)return '';
+  var bits=['Out of <b>'+r.total+'</b>'];
+  if(r.took)bits.push('Highest <b>'+fmtMk(r.hi)+'</b>','Average <b>'+fmtMk(r.avg)+'</b>','Lowest <b>'+fmtMk(r.lo)+'</b>');
+  bits.push('<b class="t-yes">'+r.pass+'</b> passed','<b class="short">'+r.fail+'</b> failed','<b>'+r.abs+'</b> absent');
+  if(r.passRate!=null)bits.push('pass rate <b>'+pct1(r.passRate)+'</b>');
+  return '<span class="exst">'+bits.join(' · ')+'</span>'+
+    '<span class="bar exbar" aria-hidden="true"><i class="P" style="flex:'+r.pass+'"></i><i class="A" style="flex:'+r.fail+'"></i><i class="L" style="flex:'+r.abs+'"></i><i class="U" style="flex:'+r.none+'"></i></span>';
+}
+/* Teacher: all their subjects for one exam, combined (percentages, since totals can differ by subject). */
+function exMyOverview(list,ex){
+  var a={n:0,took:0,pass:0,fail:0,abs:0,dist:0,pcs:[],best:null,worst:null,subs:0},pm=passOf(ex);
+  list.forEach(function(c){var r=exStats(c,ex);if(!r)return;a.subs++;a.n+=r.n;a.took+=r.took;a.pass+=r.pass;a.fail+=r.fail;a.abs+=r.abs;a.dist+=r.dist;
+    var e=emOf(c.id,ex.id);c.students.forEach(function(st){var v=e.marks[st.id];if(typeof v==='number'&&r.total)a.pcs.push({pc:v/r.total*100,st:st,c:c,v:v,t:r.total});});
+    if(r.avgPct!=null){if(!a.best||r.avgPct>a.best.v)a.best={v:r.avgPct,c:c};if(!a.worst||r.avgPct<a.worst.v)a.worst={v:r.avgPct,c:c};}});
+  if(!a.subs)return '';
+  var avg=a.pcs.length?a.pcs.reduce(function(s,x){return s+x.pc;},0)/a.pcs.length:null;
+  var top=a.pcs.slice().sort(function(x,y){return y.pc-x.pc;})[0],low=a.pcs.slice().sort(function(x,y){return x.pc-y.pc;})[0];
+  var secOf=function(c){var sp=splitName(c.name);return (sp.sec||sp.head)+' · '+(c.subject||'');};
+  var h='<section class="card result"><h3 style="margin:0 0 4px">Your results in '+esc(ex.name)+'</h3><p class="hint" style="margin:0 0 10px">'+a.subs+' subject'+(a.subs===1?'':'s')+' · '+a.n+' students · pass mark '+pm+'%</p>'+
+    '<div class="tally tiles rtiles"><div class="rp"><b>'+a.pass+'</b><small>Passed</small></div><div class="rf"><b>'+a.fail+'</b><small>Failed</small></div><div class="ra"><b>'+a.abs+'</b><small>Absent</small></div>'+
+    '<div><b>'+pct1(a.took?a.pass/a.took*100:null)+'</b><small>Pass rate</small></div><div><b>'+pct1(avg)+'</b><small>Average</small></div><div><b>'+a.dist+'</b><small>80% or more</small></div></div>';
+  var notes=[];
+  if(top)notes.push('Highest: <b>'+esc(top.st.name||top.st.roll)+'</b> (roll '+esc(top.st.roll)+', '+esc(secOf(top.c))+') with '+fmtMk(top.v)+'/'+top.t+' · '+pct1(top.pc));
+  if(low)notes.push('Lowest: <b>'+esc(low.st.name||low.st.roll)+'</b> (roll '+esc(low.st.roll)+', '+esc(secOf(low.c))+') with '+fmtMk(low.v)+'/'+low.t+' · '+pct1(low.pc));
+  if(a.best&&a.worst&&a.best.c!==a.worst.c)notes.push('Best section: <b>'+esc(secOf(a.best.c))+'</b> (average '+pct1(a.best.v)+') · lowest: <b>'+esc(secOf(a.worst.c))+'</b> ('+pct1(a.worst.v)+')');
+  return h+(notes.length?'<ul class="hint exnotes">'+notes.map(function(n){return '<li>'+n+'</li>';}).join('')+'</ul>':'')+'</section>';
 }
 function exChip(c,ex){
   var st=exStatus(c,ex);
@@ -312,12 +519,24 @@ function exProgress(list,ex){
 function examMissing(mgr){
   return '<section class="empty"><h2>'+(mgr?'Exams are not available yet':'No exam is open yet')+'</h2><p class="muted">'+(mgr?'Exams need a one-time database update (exams.sql). Please check again shortly.':'The registrar opens an exam when its marks are due.')+'</p></section>';
 }
+/* Teacher: has every subject of theirs (with students) been fully submitted for this exam? */
+function myExamDone(ex){
+  var regs=myRegs().filter(function(c){return c.students.length;});
+  return regs.length>0&&regs.every(function(c){return exStatus(c,ex).state==='done';});
+}
+function examBtnLabel(ex,mgr){
+  if(mgr)return 'Enter marks';
+  if(!ex.open)return 'View';
+  if(myExamDone(ex))return marksLocked()?'View marks':'View or change marks';
+  return 'Enter marks';
+}
 function viewExams(){
   var mgr=isMgr(),h=topbar('Exams',mgr?'Create exams and open them for teachers':'Exams open for marks',false),wait=loadingBody();
   if(wait)return h+wait;
   if(ui.noExams)return h+examMissing(mgr);
   var list=visibleExams(),regs=myRegs(),F=ui.exf||(ui.exf={name:'',open:true,del:''});
   h+='<div class="stack">';
+  if(mgr&&!ui.noMcr)h+=mcrMgrCard(mcrPending(),'Requests to change submitted marks',true);
   if(mgr)h+='<section class="card"><h3>Add an exam</h3><div class="row" style="align-items:flex-end">'+
     '<label class="lbl" style="flex:2;min-width:180px">Exam name<input class="field" id="exName" maxlength="100" placeholder="December Test" value="'+esc(F.name)+'" autocomplete="off"></label>'+
     '<label class="lbl" style="flex:0 1 130px">Pass mark %<input class="field mono" id="exPass" type="number" inputmode="decimal" min="0" max="100" step="0.5" value="'+esc(F.pass==null?'33':F.pass)+'"></label>'+
@@ -330,8 +549,8 @@ function viewExams(){
     return '<li class="card"><button class="tog" data-act="exopen" data-id="'+esc(ex.id)+'"><span><h2 style="margin:0">'+esc(ex.name)+'</h2><span class="hint">Pass mark '+ex.pass+'%'+(seesAllMonths()?' · '+(ex.open?'<b class="done">Open to teachers</b>':'Closed for teachers'):'')+'</span>'+exProgress(regs,ex)+'</span></button>'+
       '<div class="row" style="gap:6px;margin-top:10px">'+
       (mgr?'<button class="btn small'+(ex.open?'':' primary')+'" data-act="extog" data-id="'+esc(ex.id)+'">'+(ex.open?'Close for teachers':'Open for teachers')+'</button>':'')+
-      '<button class="btn small" data-act="exopen" data-id="'+esc(ex.id)+'">'+(mgr||ex.open?'Enter marks':'View')+'</button>'+
-      (ui.admin?'<button class="btn small" data-act="exrep" data-id="'+esc(ex.id)+'">Exam report</button><button class="btn small" data-act="exxl" data-id="'+esc(ex.id)+'">Download Excel</button>':'')+
+      '<button class="btn small" data-act="exopen" data-id="'+esc(ex.id)+'">'+examBtnLabel(ex,mgr)+'</button>'+
+      (ui.admin?'<button class="btn small" data-act="exrep" data-id="'+esc(ex.id)+'">Exam report</button>':'')+'<button class="btn small" data-act="exxl" data-id="'+esc(ex.id)+'">'+(ui.admin?'Download Excel':'Download my marks (Excel)')+'</button>'+
       (mgr?'<button class="btn small" data-act="expass" data-id="'+esc(ex.id)+'">Pass mark</button>':'')+
       (mgr?'<button class="btn small danger'+(armed?' armed':'')+'" data-act="exdel" data-id="'+esc(ex.id)+'">'+(armed?(n?'Tap again: delete exam and '+n+' entr'+(n===1?'y':'ies'):'Tap again to delete'):'Delete')+'</button>':'')+
       '</div>'+(mgr&&F.pe===ex.id?'<div class="row" style="align-items:flex-end;margin-top:10px"><label class="lbl" style="flex:0 1 160px">Pass mark %<input class="field mono" id="exPassEdit" type="number" inputmode="decimal" min="0" max="100" step="0.5" value="'+esc(F.peVal)+'"></label><button class="btn small primary" data-act="expasssave" data-id="'+esc(ex.id)+'">Save</button><button class="btn small" data-act="expasscancel">Cancel</button></div>':'')+'</li>';
@@ -372,7 +591,7 @@ function deleteExam(id){
 function viewExam(){
   var ex=examById(ui.ex),wait=loadingBody();
   if(!wait&&!examVisible(ex)){ui.view='exams';return viewExams();}
-  var h=topbar(ex?ex.name:'Exam',ex?(seesAllMonths()?(ex.open?'Open to teachers':'Closed for teachers'):'Enter marks for each of your subjects'):'','exback');
+  var h=topbar(ex?ex.name:'Exam',ex?(seesAllMonths()?(ex.open?'Open to teachers':'Closed for teachers'):myExamDone(ex)?'All your marks are submitted':'Enter marks for each of your subjects'):'','exback');
   if(wait)return h+wait;
   var all=myRegs(),f=ui.cFilter||YEARS[0],list=seesAllMonths()?all.filter(function(c){return c.name.indexOf(f)===0;}):all;
   h+='<div class="stack">';
@@ -389,9 +608,9 @@ function viewExam(){
   /* Teachers: one flat list of tiles, each showing its class and section. No collapsible groups. */
   if(!seesAllMonths()){
     var tiles=list.slice().sort(function(a,b){return num(a.name,b.name)||(a.subject||'').localeCompare(b.subject||'');});
-    return h+'<div class="card"><ul class="subrows">'+tiles.map(function(c){
+    return h+exMyOverview(tiles,ex)+'<div class="card"><ul class="subrows">'+tiles.map(function(c){
       var sp=splitName(c.name);
-      return '<li><div class="subrow"><button class="subopen" data-act="eeopen" data-cid="'+esc(c.id)+'"><span><b>'+esc(sp.head)+'</b>'+(sp.sec?' · <b>'+esc(sp.sec)+'</b>':'')+'<br><span class="tline">'+esc(c.subject||'Register')+'</span></span>'+exChip(c,ex)+'</button></div></li>';
+      return '<li><div class="subrow"><button class="subopen" data-act="eeopen" data-cid="'+esc(c.id)+'"><span style="flex:1;min-width:0"><b>'+esc(sp.head)+'</b>'+(sp.sec?' · <b>'+esc(sp.sec)+'</b>':'')+'<br><span class="tline">'+esc(c.subject||'Register')+'</span>'+exStatsLine(c,ex)+'</span>'+exChip(c,ex)+'</button></div></li>';
     }).join('')+'</ul></div></div>';
   }
   list.forEach(function(c){var sp=splitName(c.name),g=byC[sp.head]||(byC[sp.head]={});(g[sp.sec]||(g[sp.sec]=[])).push(c);});
@@ -446,7 +665,7 @@ function exByTeacher(list,ex){
 }
 function startExamEntry(cid,eid){
   var c=S.classes[cid],ex=examById(eid);if(!c||!examVisible(ex))return;var e=emOf(cid,eid),marks={};
-  c.students.forEach(function(st){var v=e&&e.marks[st.id];marks[st.id]=v==null?'':String(v);});
+  allOf(c).forEach(function(st){var v=e&&e.marks[st.id];marks[st.id]=v==null?'':String(v);}); /* both shifts: switching shift keeps typed marks */
   ui.ee={cid:cid,eid:eid,total:e?String(e.total):'',marks:marks,dirty:false,warned:false};
   ui.view='examentry';window.scrollTo(0,0);render();
 }
@@ -484,10 +703,46 @@ function exResult(c,e,pm){
 function exResultCard(c,e,ex){
   var pm=passOf(ex),r=exResult(c,e,pm);
   return '<section class="card result" id="eeResult" tabindex="-1"><h3 style="margin:0 0 4px">Saved result</h3>'+
-    '<p class="hint" style="margin:0 0 10px">Out of '+r.total+' marks · pass mark '+pm+'%'+(e.by?' · saved by '+esc(teacherLabel(e.by))+(e.at?' on '+esc(fmtShort(e.at.slice(0,10))):''):'')+'</p>'+
+    '<p class="hint" style="margin:0 0 10px">Out of '+r.total+' marks · pass mark '+pm+'%'+(e.by?' · saved by '+esc(teacherLabel(e.by))+(e.at?' on '+esc(fmtWhen(e.at)):''):'')+'</p>'+
     '<div class="tally tiles rtiles"><div class="rp"><b>'+r.pass+'</b><small>Passed</small></div><div class="rf"><b>'+r.fail+'</b><small>Failed</small></div><div class="ra"><b>'+r.abs+'</b><small>Absent</small></div><div><b>'+r.none+'</b><small>Not entered</small></div></div>'+
     '<p class="hint" style="margin:10px 0 0">'+r.n+' student'+(r.n===1?'':'s')+(r.k?' · pass rate '+pct1(r.passPct)+' of those who took the test · class average '+pct1(r.avg):'')+'</p></section>';
 }
+/* Live preview while marks are typed: the same tiles as the saved result, from what is in the form now.
+   A mark that cannot be read (more than the total, not a number) counts under "Check". */
+function eePreviewStats(c,E,pm){
+  var tot=parseInt(E.total,10),ok=tot>0&&tot<=1000,marks={},err=0;
+  c.students.forEach(function(st){var p=parseMark(E.marks[st.id],ok?tot:0);if(p.blank)return;if(p.err&&p.v!=='A'){err++;return;}marks[st.id]=p.v;});
+  var r=exResult(c,{total:ok?tot:0,marks:marks},pm);
+  if(!ok){r.pass=r.fail=0;r.avg=r.passPct=null;r.k=0;}
+  r.none-=err;r.err=err;r.ok=ok;return r;
+}
+function eePreviewInner(c,E,ex){
+  var pm=passOf(ex),r=eePreviewStats(c,E,pm),done=r.none===0&&r.err===0&&r.ok;
+  return '<h3 style="margin:0 0 4px">Preview</h3>'+
+    '<p class="hint" style="margin:0 0 10px">'+(r.ok?'Out of '+r.total+' marks · pass mark '+pm+'%':'Enter the total marks to see passes and fails')+' · updates as you type, not saved yet</p>'+
+    '<div class="tally tiles rtiles"><div class="rp"><b>'+r.pass+'</b><small>Passed</small></div><div class="rf"><b>'+r.fail+'</b><small>Failed</small></div><div class="ra"><b>'+r.abs+'</b><small>Absent</small></div>'+
+    '<div class="'+(r.none?'rmiss':'')+'"><b>'+r.none+'</b><small>Not marked yet</small></div>'+(r.err?'<div class="rmiss"><b>'+r.err+'</b><small>Check these</small></div>':'')+'</div>'+
+    '<p class="hint" style="margin:10px 0 0">'+r.n+' student'+(r.n===1?'':'s')+(r.k?' · pass rate '+pct1(r.passPct)+' of those who took the test · class average '+pct1(r.avg):'')+
+    (done?' · <b class="t-yes">Every student is marked.</b>':'')+'</p>'+eeChangeNote(c,E,emOf(c.id,ex.id));
+}
+/* Changes against the saved result (when re-opening saved marks). Compared after normalising, so "34", "34.0"
+   and " 34 " are the same and "a" / "absent" equal a saved Absent. */
+function eeNorm(raw){var p=parseMark(raw,0);if(p.blank)return '';if(p.v==='A')return 'A';if(p.err)return '?'+String(raw).trim();return String(+p.v);}
+function eeSavedRaw(e,sid){var v=e&&e.marks[sid];return v==null?'':String(v);}
+function eeChanged(E,e,sid){return !!e&&eeNorm(E.marks[sid])!==eeNorm(eeSavedRaw(e,sid));}
+function eeShow(n){return n===''?'blank':n==='A'?'Absent':n.charAt(0)==='?'?n.slice(1):n;}
+function eeWas(e,sid){return 'was '+eeShow(eeNorm(eeSavedRaw(e,sid)));}
+function eeChangeNote(c,E,e){
+  if(!e)return '';
+  var ch=c.students.filter(function(st){return eeChanged(E,e,st.id);}),tch=String(E.total).trim()!==String(e.total);
+  var of='the saved result'+(e.at?' ('+(e.by?esc(teacherLabel(e.by))+', ':'')+esc(fmtWhen(e.at))+')':'');
+  if(!ch.length&&!tch)return '<p class="hint chgnote none" style="margin:8px 0 0">No changes from '+of+'.</p>';
+  var shown=ch.slice(0,8).map(function(st){return 'Roll '+esc(st.roll)+': '+esc(eeShow(eeNorm(eeSavedRaw(e,st.id))))+' → <b>'+esc(eeShow(eeNorm(E.marks[st.id])))+'</b>';});
+  return '<p class="hint chgnote" style="margin:8px 0 0"><b>'+(ch.length?ch.length+' mark'+(ch.length===1?'':'s')+' changed':'')+(ch.length&&tch?' and ':'')+(tch?'total changed from '+e.total+' to '+esc(String(E.total).trim()||'blank'):'')+'</b> compared with '+of+
+    (shown.length?': '+shown.join(' · ')+(ch.length>8?' · and '+(ch.length-8)+' more (highlighted below)':''):'')+'.</p>';
+}
+/* Marks can only be typed once a valid total (whole number 1–1000) is entered. */
+function eeTotalOk(E){var s=String(E.total==null?'':E.total).trim(),t=parseInt(s,10);return /^\d+$/.test(s)&&t>=1&&t<=1000;}
 function eeSummary(c,E){
   var tot=parseInt(E.total,10),filled=0,got=0,k=0,ab=0;
   c.students.forEach(function(st){var p=parseMark(E.marks[st.id],tot);if(p.blank||p.err)return;filled++;if(p.v==='A')ab++;else{got+=p.v;k++;}});
@@ -498,49 +753,75 @@ function viewExamEntry(){
   var ro=!canEditExam(c,ex),e=emOf(c.id,ex.id),mgr=isMgr(),tch=currentTeacher(c,todayISO());
   var h=topbar(c.subject||'Register',c.name+' · '+ex.name,'eeback');
   h+='<div class="stack">';
-  h+='<div class="row noprint"><button class="btn" data-act="eeprint">Print marks</button></div>';
+  h+='<div class="row noprint"><button class="btn" data-act="eeprint">Print marks</button><button class="btn" data-act="exxl" data-id="'+esc(ex.id)+'" title="One sheet per section, with every student&#39;s marks">'+(ui.admin?'Download Excel':'Download my marks (Excel)')+'</button></div>';
   h+='<p class="printonly"><b>'+esc(ex.name)+'</b> · '+esc(c.name)+' · '+esc(c.subject||'')+(tch?' · Teacher: '+esc(teacherLabel(tch)):'')+'</p>';
-  if(ro)h+='<p class="hint warn noprint" role="status">'+(e&&isMine(c)?'Marks are submitted. Only the registrar can change them now. You can still print them.':ex.open?'This subject is not assigned to you, so you can only view it.':esc(ex.name)+' is closed. Only the registrar can change it.')+'</p>';
+  var lock=marksLocked(),tOk=eeTotalOk(E);
+  var redo=!mgr&&!!e&&!ro&&lock; /* teacher resubmitting after the registrar approved a change */
+  if(ro&&e&&isMine(c)&&ex.open)h+=mcrTeacherBox(c,ex);
+  else if(ro)h+='<p class="hint warn noprint" role="status">'+(e&&isMine(c)?'Marks are submitted. Only the registrar can change them now. You can still print them.':ex.open?'This subject is not assigned to you, so you can only view it.':esc(ex.name)+' is closed. Only the registrar can change it.')+'</p>';
+  if(redo)h+='<p class="hint warn noprint" role="status"><b>The registrar approved your change request.</b> Change the marks below and resubmit. You can do this once; the marks lock again after you resubmit.</p>';
+  if(mgr&&!ui.noMcr){var pr=mcrOpen(c.id,ex.id);if(pr&&pr.status==='pending')h+=mcrMgrCard([pr],'Change request',false);else if(pr&&pr.status==='approved')h+='<p class="hint noprint" role="status">You approved '+esc(teacherLabel(pr.requested_by))+'’s request to change these marks. They have not resubmitted yet.</p>';}
   if(!c.students.length)return h+'<section class="empty"><h2>No students yet</h2><p class="muted">Students are added by the registrar from Classes.</p></section></div>';
   if(e)h+=exResultCard(c,e,ex);
+  if(!ro)h+='<section class="card result preview noprint" id="eePreview" aria-live="polite">'+eePreviewInner(c,E,ex)+'</section>';
   if(ro){
     h+='<p class="hint">Total marks: <b>'+(e?e.total:'not entered')+'</b></p>';
   }else{
     h+='<section class="card noprint"><div class="row" style="align-items:flex-end"><label class="lbl" style="flex:1;min-width:160px">Total marks for '+esc(c.subject||'this subject')+'<input class="field mono" id="eeTotal" type="number" inputmode="numeric" min="1" max="1000" value="'+esc(E.total)+'"></label></div>'+
+      '<p class="hint warn" id="eeNeedTotal" role="status"'+(tOk?' hidden':'')+'><b>Enter the total marks first.</b> The marks boxes unlock once the total is filled in.</p>'+
+      (c.students.length===allOf(c).length?'':'<p class="hint"><b>'+esc(shiftWord())+' only:</b> '+c.students.length+' of '+allOf(c).length+' students are shown. Both shifts are saved together, so enter the other shift too (switch it in the menu) before submitting.</p>')+
       '<p class="hint">For a student who did not take the test, press Absent (or type A).</p>'+
-      '<div class="row"><button class="btn small" data-act="eeabsall">Mark all blank students absent</button></div>'+
+      '<div class="row"><button class="btn small" data-act="eeabsall" data-eelock'+(tOk?'':' disabled')+'>Mark all blank students absent</button></div>'+
       '<p class="hint" id="eeSum">'+esc(eeSummary(c,E))+'</p>'+
-      (mgr?'':'<p class="hint warn"><b>Check carefully before submitting.</b> Once submitted, you cannot change the marks; only the registrar can.</p>')+'</section>';
+      (mgr?'':lock?'<p class="hint warn"><b>Check carefully before submitting.</b> Once submitted, you cannot change the marks without the registrar’s approval.</p>':
+        '<p class="hint">You can change these marks again later, while '+esc(ex.name)+' is open.</p>')+'</section>';
   }
   h+='<div class="tbl-wrap"><table class="marks"><thead><tr><th>Roll</th><th>Student</th><th>Marks'+(ro&&e?' (out of '+e.total+')':'')+'</th><th>%</th></tr></thead><tbody>'+c.students.map(function(st,i){
     var pc=eeCell(E,st.id),ab=parseMark(E.marks[st.id],0).v==='A',who=esc(st.name||st.roll),val=String(E.marks[st.id]==null?'':E.marks[st.id]);
     var cell=ro?(ab?'<b class="short">Absent</b>':'<span class="mono">'+(val===''?'–':esc(val))+'</span>'):
-      '<span class="mkcell">'+(ab?'<span class="field mono abs" aria-hidden="true">Absent</span>':'<input class="field mono" style="width:90px" type="text" inputmode="decimal" autocomplete="off" data-ee="'+esc(st.id)+'" data-i="'+i+'" value="'+esc(val)+'" aria-label="Marks of '+who+'">')+
-      '<button class="btn small'+(ab?' danger armed':'')+'" data-act="eeabs" data-sid="'+esc(st.id)+'" aria-pressed="'+ab+'" aria-label="'+(ab?'Undo absent for ':'Mark absent: ')+who+'">'+(ab?'Undo':'Absent')+'</button></span>';
-    return '<tr'+(ab?' class="ab"':'')+'><td>'+rollBtn(c.id,st.roll,'mono')+'</td><td class="nm" dir="auto">'+esc(st.name)+'</td><td>'+cell+'</td><td class="mono" id="eep'+i+'"><b class="'+pc.cls+'">'+esc(pc.t)+'</b></td></tr>';
+      '<span class="mkcell">'+(ab?'<span class="field mono abs" aria-hidden="true">Absent</span>':'<input class="field mono" style="width:90px" type="text" inputmode="decimal" autocomplete="off" data-ee="'+esc(st.id)+'" data-i="'+i+'" value="'+esc(val)+'" aria-label="Marks of '+who+'"'+(tOk?'':' disabled title="Enter the total marks first"')+'>')+
+      '<button class="btn small'+(ab?' danger armed':'')+'" data-act="eeabs" data-eelock data-sid="'+esc(st.id)+'" aria-pressed="'+ab+'"'+(tOk?'':' disabled')+' aria-label="'+(ab?'Undo absent for ':'Mark absent: ')+who+'">'+(ab?'Undo':'Absent')+'</button></span>';
+    var miss=!ro&&E.showMiss&&String(val).trim()==='',chg=!ro&&eeChanged(E,e,st.id),cl=[];
+    if(ab)cl.push('ab');else if(miss)cl.push('miss');if(chg)cl.push('chg');
+    if(!ro&&e)cell+='<span class="was" id="eew'+i+'"'+(chg?'':' hidden')+'>'+esc(eeWas(e,st.id))+'</span>';
+    return '<tr id="eer'+i+'"'+(cl.length?' class="'+cl.join(' ')+'"':'')+'><td>'+rollBtn(c.id,st.roll,'mono')+'</td><td class="nm" dir="auto">'+esc(st.name)+'</td><td>'+cell+'</td><td class="mono" id="eep'+i+'"><b class="'+pc.cls+'">'+esc(pc.t)+'</b></td></tr>';
   }).join('')+'</tbody></table></div>';
-  if(!ro)h+='<div class="row noprint"><button class="btn primary'+(E.confirm?' danger armed':'')+'" data-act="eesave">'+(mgr?'Save':E.confirm?'Tap again to submit: marks cannot be changed after':'Submit marks')+'</button>'+(E.confirm?'<button class="btn" data-act="eecancel">Not yet</button>':'<button class="btn" data-act="eeback">Back</button>')+'</div>';
+  if(!ro)h+='<div class="row noprint"><button class="btn primary'+(E.confirm?' danger armed':'')+'" data-act="eesave">'+(mgr?'Save':!lock?(e?'Save changes':'Submit marks'):E.confirm?(redo?'Tap again to resubmit: marks lock again after':'Tap again to submit: marks cannot be changed after'):(redo?'Resubmit marks':'Submit marks'))+'</button>'+(E.confirm?'<button class="btn" data-act="eecancel">Not yet</button>':'<button class="btn" data-act="eeback">Back</button>')+'</div>';
   h+='<p class="printonly hint">Printed '+esc(fmtLong(todayISO()))+(e&&e.by?' · submitted by '+esc(teacherLabel(e.by)):'')+'</p>';
   return h+'</div>';
 }
 function eeRefresh(){
   var E=ui.ee,c=E&&S.classes[E.cid];if(!c)return;
-  c.students.forEach(function(st,i){var el=document.getElementById('eep'+i);if(el){var pc=eeCell(E,st.id);el.innerHTML='<b class="'+pc.cls+'">'+esc(pc.t)+'</b>';}});
+  var sv=emOf(c.id,E.eid); /* saved result, to mark changed rows */
+  c.students.forEach(function(st,i){var el=document.getElementById('eep'+i);if(el){var pc=eeCell(E,st.id);el.innerHTML='<b class="'+pc.cls+'">'+esc(pc.t)+'</b>';}
+    var tr=document.getElementById('eer'+i);
+    if(E.showMiss&&tr&&!tr.classList.contains('ab'))tr.classList.toggle('miss',String(E.marks[st.id]==null?'':E.marks[st.id]).trim()==='');
+    if(sv&&tr){var ch=eeChanged(E,sv,st.id);tr.classList.toggle('chg',ch);var w=document.getElementById('eew'+i);if(w)w.hidden=!ch;}});
   var sm=document.getElementById('eeSum');if(sm)sm.textContent=eeSummary(c,E);
+  var pv=document.getElementById('eePreview'),ex=examById(E.eid);if(pv&&ex)pv.innerHTML=eePreviewInner(c,E,ex);
+  /* Lock or unlock the marks boxes as the total is typed, without re-rendering (keeps the cursor in the total box). */
+  var ok=eeTotalOk(E);
+  document.querySelectorAll('[data-ee],[data-eelock]').forEach(function(el){el.disabled=!ok;if(el.hasAttribute('data-ee')){if(ok)el.removeAttribute('title');else el.title='Enter the total marks first';}});
+  var nt=document.getElementById('eeNeedTotal');if(nt)nt.hidden=ok;
 }
 function saveExamEntry(){
   var E=ui.ee,c=E&&S.classes[E.cid],ex=E&&examById(E.eid);if(!c||!canEditExam(c,ex))return;
   var tot=parseInt(E.total,10);
   if(isNaN(tot)||String(tot)!==String(E.total).trim()||tot<1||tot>1000){toast('Enter the total marks (1 to 1000).');var el=document.getElementById('eeTotal');if(el)el.focus();return;}
-  var marks={},blank=0,bad='';
-  c.students.forEach(function(st){var p=parseMark(E.marks[st.id],tot);if(p.blank){blank++;return;}if(p.err){bad=bad||'Roll '+st.roll+': '+(p.err.indexOf('More')===0?'marks are more than the total of '+tot+'.':p.err);return;}marks[st.id]=p.v;});
+  /* Always the whole register (both shifts), so saving never drops the other shift's marks. */
+  var marks={},blank=0,bad='',hidBlank=0;
+  allOf(c).forEach(function(st){var p=parseMark(E.marks[st.id],tot);if(p.blank){blank++;if(!shiftOk(st))hidBlank++;return;}if(p.err){bad=bad||'Roll '+st.roll+': '+(p.err.indexOf('More')===0?'marks are more than the total of '+tot+'.':p.err);return;}marks[st.id]=p.v;});
   if(bad){toast(bad);return;}
-  if(!isMgr()){
-    if(blank){E.confirm=false;toast(blank+' student'+(blank===1?' has':'s have')+' no marks. Enter marks or press Absent for every student before submitting.');var fb=document.querySelector('[data-ee]');c.students.some(function(st){if(parseMark(E.marks[st.id],tot).blank){fb=document.querySelector('[data-ee="'+st.id+'"]');return true;}});if(fb)fb.focus();return;}
+  /* No one may be left unmarked, whoever saves: every student needs marks or Absent. The blank rows are highlighted. */
+  if(blank&&hidBlank===blank){E.confirm=false;toast(blank+' '+(SHIFT==='Morning'?'evening':'morning')+'-shift student'+(blank===1?' has':'s have')+' no marks yet. Switch the shift in the menu to '+(SHIFT==='Morning'?'Evening':'Morning')+' and enter them too. Your marks here are kept.');render();return;}
+  if(blank){E.confirm=false;E.showMiss=true;render();toast(blank+' student'+(blank===1?' has':'s have')+' no marks (highlighted). Enter marks or press Absent for every student before '+(isMgr()?'saving':'submitting')+'.');var fb=null;c.students.some(function(st){if(parseMark(E.marks[st.id],tot).blank){fb=document.querySelector('[data-ee="'+st.id+'"]');return true;}});if(fb){fb.scrollIntoView({block:'center'});fb.focus();}return;}
+  /* "Tap again" only when submitting locks the marks. */
+  if(!isMgr()&&marksLocked()){
     if(!E.confirm){E.confirm=true;render();var sb2=document.querySelector('[data-act="eesave"]');if(sb2)sb2.focus();return;}
   }
   E.confirm=false;
-  var row={total:tot,marks:marks,by:ui.email,at:new Date().toISOString()},cid=c.id,eid=ex.id,mgrSave=isMgr();
+  var row={total:tot,marks:marks,by:ui.email,at:new Date().toISOString()},cid=c.id,eid=ex.id,mgrSave=isMgr(),had=!!emOf(cid,eid);
+  var redo=!mgrSave&&had&&marksLocked(),freeEdit=!mgrSave&&had&&!marksLocked();
   var notes=mgrSave?marksChangeNotes(c,ex,emOf(cid,eid),row):[];
   /* Wait for the database before telling anyone the marks are saved. If it refuses, nothing changes on screen
      and the typed marks stay in the form so they can be submitted again. */
@@ -548,27 +829,34 @@ function saveExamEntry(){
   run(async function(){var rec={class_id:cid,exam_id:eid,total:tot,marks:marks,updated_by:ui.email,updated_at:row.at};
     try{
       if(mgrSave)chk(await sb.from('exam_marks').upsert(rec,{onConflict:'class_id,exam_id'}));
+      else if(redo)chk(await sb.rpc('resubmit_marks',{p_class:cid,p_exam:eid,p_total:tot,p_marks:marks}));
+      else if(freeEdit){
+        var ur2=chk(await sb.from('exam_marks').update(rec).eq('class_id',cid).eq('exam_id',eid).select('class_id'));
+        if(!ur2.data||!ur2.data.length)throw {message:'the registrar has locked submitted marks. Ask the registrar to change them'};
+      }
       else chk(await sb.from('exam_marks').insert(rec));
     }catch(e){
       E.saving=false;console.error(e);render();
-      var dup=e&&(e.code==='23505'||/duplicate|row-level security/i.test(e.message||''));
+      var dup=!redo&&e&&(e.code==='23505'||/duplicate|row-level security/i.test(e.message||''));
+      if(redo&&e&&e.code==='P0001'){toast('Not saved: '+e.message);return;}
       toast(dup?'Not saved: marks for this register were already submitted. Ask the registrar to check or correct them.'
                :'Not saved: '+(e&&e.message?e.message:'the connection failed')+'. Your marks are still here; please try again.');
       return;
     }
     E.saving=false;
     S.em=S.em||{};(S.em[cid]||(S.em[cid]={}))[eid]=row;E.dirty=false;
+    if(redo){var ur=mcrOpen(cid,eid);if(ur){ur.status='used';ur.used_at=row.at;}}
     if(notes.length&&!ui.noNotif){try{chk(await sb.from('notifications').insert(notes));}catch(ne){console.error(ne);toast('Marks saved, but the teacher could not be notified.');}}
     if(ui.ee!==E)return;
     render();window.scrollTo(0,0);var rc=document.getElementById('eeResult');if(rc)rc.focus({preventScroll:true});
-    var rr=exResult(c,row,passOf(ex));toast('Saved. '+rr.pass+' passed, '+rr.fail+' failed, '+rr.abs+' absent'+(rr.none?', '+rr.none+' not entered':'')+'.'+(notes.length?' '+notes.map(function(n){return teacherLabel(n.recipient);}).join(' and ')+' will be notified of '+notes[0].details.changes.length+' change'+(notes[0].details.changes.length===1?'':'s')+'.':''));
+    var rr=exResult(c,row,passOf(ex));toast('Saved. '+rr.pass+' passed, '+rr.fail+' failed, '+rr.abs+' absent'+(rr.none?', '+rr.none+' not entered':'')+'.'+(redo?' The marks are locked again and the registrar has been told what changed.':'')+(notes.length?' '+notes.map(function(n){return teacherLabel(n.recipient);}).join(' and ')+' will be notified of '+notes[0].details.changes.length+' change'+(notes[0].details.changes.length===1?'':'s')+'.':''));
   });
 }
 /* ---------- notifications: the registrar changed marks a teacher had submitted ---------- */
 function marksChangeNotes(c,ex,prev,row){
   if(!prev)return [];
   var changes=[];
-  c.students.forEach(function(st){var a=prev.marks[st.id],b=row.marks[st.id];a=a==null?'':a;b=b==null?'':b;if(String(a)!==String(b))changes.push({roll:st.roll,name:st.name||'',from:a,to:b});});
+  allOf(c).forEach(function(st){var a=prev.marks[st.id],b=row.marks[st.id];a=a==null?'':a;b=b==null?'':b;if(String(a)!==String(b))changes.push({roll:st.roll,name:st.name||'',from:a,to:b});});
   var totCh=prev.total!==row.total;
   if(!changes.length&&!totCh)return [];
   var to={};[prev.by,currentTeacher(c,todayISO())].forEach(function(e){e=String(e||'').trim().toLowerCase();if(e&&e!==ui.email)to[e]=1;});
@@ -579,12 +867,18 @@ function marksChangeNotes(c,ex,prev,row){
 function unreadNotifs(){return (S.notifs||[]).filter(function(n){return !n.read_at;}).length;}
 function markVal(v){return v===''||v==null?'blank':v==='A'?'Absent':String(v);}
 function viewNotifs(){
-  var h=topbar('Notifications','Changes made to your submitted marks',false),wait=loadingBody();
+  var h=topbar('Notifications',isMgr()?'Marks changed by teachers after your approval':'Changes to your submitted marks and your change requests',false),wait=loadingBody();
   if(wait)return h+wait;
   var list=S.notifs||[],fresh=ui.notifNew||{};
   if(!list.length)return h+'<section class="empty"><h2>No notifications</h2><p class="muted">If the registrar changes marks you submitted, you will see exactly what changed here.</p></section>';
   return h+'<div class="stack">'+list.map(function(n){
-    var d=n.details||{},ch=d.changes||[],when=n.created_at?fmtShort(n.created_at.slice(0,10))+' '+new Date(n.created_at).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}):'';
+    var d=n.details||{},ch=d.changes||[],when=fmtWhen(n.created_at);
+    var canOpen=d.class_id&&d.exam_id&&S.classes[d.class_id]&&examById(d.exam_id);
+    if(n.kind==='marks_request'){var okd=d.status==='approved';
+      return '<section class="card notif'+(fresh[n.id]?' new':'')+'"><div class="row" style="justify-content:space-between;align-items:baseline"><h3 style="margin:0">'+(fresh[n.id]?'<span class="chip A">New</span> ':'')+esc(n.title)+'</h3><span class="hint">'+esc(when)+'</span></div>'+
+        '<p style="margin:6px 0"><span class="chip '+(okd?'P':'A')+'">'+(okd?'Approved':'Declined')+'</span> '+esc(teacherLabel(n.created_by||''))+(okd?' approved your request to change these marks. You can now change and resubmit them once.':' declined your request to change these marks.')+'</p>'+
+        (d.reason?'<p class="hint" style="margin:0">Your request: “'+esc(d.reason)+'”</p>':'')+(d.note?'<p class="hint" style="margin:4px 0 0">Registrar’s note: “'+esc(d.note)+'”</p>':'')+
+        (canOpen?'<div class="row" style="margin-top:8px"><button class="btn small'+(okd?' primary':'')+'" data-act="notifopen" data-cid="'+esc(d.class_id)+'" data-eid="'+esc(d.exam_id)+'">'+(okd?'Change the marks':'Open the marks')+'</button></div>':'')+'</section>';}
     return '<section class="card notif'+(fresh[n.id]?' new':'')+'"><div class="row" style="justify-content:space-between;align-items:baseline"><h3 style="margin:0">'+(fresh[n.id]?'<span class="chip A">New</span> ':'')+esc(n.title)+'</h3><span class="hint">'+esc(when)+'</span></div>'+
       '<p class="hint" style="margin:4px 0 8px">'+esc(teacherLabel(n.created_by||''))+' changed '+(ch.length?ch.length+' student'+(ch.length===1?'&#39;s marks':'s&#39; marks'):'the marks')+(d.total_from!==d.total_to&&d.total_to?' · total marks '+esc(String(d.total_from))+' → '+esc(String(d.total_to)):'')+'.</p>'+
       (ch.length?'<div class="tbl-wrap"><table><thead><tr><th>Roll</th><th>Student</th><th>Was</th><th>Now</th></tr></thead><tbody>'+ch.map(function(x){return '<tr><td class="mono">'+esc(x.roll)+'</td><td class="nm">'+esc(x.name)+'</td><td class="mono"><s>'+esc(markVal(x.from))+'</s></td><td class="mono"><b>'+esc(markVal(x.to))+'</b></td></tr>';}).join('')+'</tbody></table></div>':'')+
@@ -693,20 +987,29 @@ function erFind(year,roll){
   if(!secs.length)return null;var sp=splitName(secs[0]);
   return {head:sp.head,sec:sp.sec,others:secs.slice(1)};
 }
-var ER_STEPS=[];for(var _v=0;_v<=100;_v+=5)ER_STEPS.push(_v);
-var ER_GRID=ER_STEPS.filter(function(v){return v>0&&v<100;}).map(function(v){return '<span class="er-grid'+(v%10?' minor':'')+'" style="left:'+v+'%"></span>';}).join('');
 function erChart(R,C,r){
   var rows=R.subjects.map(function(s){var x=r.subj[s.key],cs=C.subj[s.key];return {name:s.name,me:x?x.pct:null,ab:x&&x.v==='A',sec:s.avg,cls:cs?cs.avg:null};});
-  var pos=function(v){return Math.max(0,Math.min(100,v));};
+  var pos=function(v){return Math.max(0,Math.min(100,v));},who=r.name||'Roll '+r.roll,ticks=[0,20,40,60,80,100];
+  /* Grouped columns: per subject, this student · section average · class average, on one 0–100% axis with the 33% pass line.
+     Only the student's column carries a value label; hovering or focusing a subject shows all three. */
+  var bar=function(cls,v,lab){return v==null?'<span class="cc-b '+cls+' none"></span>':'<span class="cc-b '+cls+'" style="height:'+pos(v)+'%">'+(lab?'<em>'+Math.round(v)+'%</em>':'')+'</span>';};
+  var tipRow=function(cls,v,name){return '<span class="cc-tr"><i class="'+cls+'"></i><b>'+(v==null?'–':pct1(v))+'</b> '+esc(name)+'</span>';};
   return '<section class="card"><h3>Compared with the section and the class</h3>'+
-    '<div class="erlegend" aria-hidden="true"><span><i class="m-me"></i>'+esc(r.name||'Roll '+r.roll)+'</span><span><i class="m-sec"></i>Section average</span><span><i class="m-cls"></i>Class average</span><span><i class="m-fail"></i>Below 33% (fail)</span></div>'+
-    '<div class="erchart" role="img" aria-label="Marks in each subject compared with section and class averages. The table above has the same numbers.">'+rows.map(function(x){
-      return '<div class="er-row"><span class="er-name">'+esc(x.name)+'</span><span class="er-track"><span class="er-fail" title="Below 33%: fail"></span>'+ER_GRID+
-        (x.cls!=null?'<span class="m-cls" style="left:'+pos(x.cls)+'%" title="Class average: '+pct1(x.cls)+'"></span>':'')+
-        (x.sec!=null?'<span class="m-sec" style="left:'+pos(x.sec)+'%" title="Section average: '+pct1(x.sec)+'"></span>':'')+
-        (x.me!=null?'<span class="m-me" style="left:'+pos(x.me)+'%" title="'+esc(x.name)+': '+pct1(x.me)+'"></span>':'')+
-        '</span><span class="er-val mono">'+(x.ab?'Absent '+gradeChip(0):x.me!=null?pct1(x.me)+' '+gradeChip(x.me):'–')+'</span></div>';
-    }).join('')+'<div class="er-row er-axis"><span></span><span class="er-track">'+ER_STEPS.map(function(v){return '<span class="'+(v%10?'odd':'')+'" style="left:'+v+'%">'+v+'</span>';}).join('')+'</span><span class="er-val hint">%</span></div></div></section>';
+    '<div class="erlegend" aria-hidden="true"><span><i class="k-me"></i>'+esc(who)+'</span><span><i class="k-sec"></i>Section average</span><span><i class="k-cls"></i>Class average</span><span><i class="k-pass"></i>Pass mark 33%</span></div>'+
+    '<div class="cc-scroll"><div class="cc" style="--n:'+rows.length+'" role="img" aria-label="Column chart of '+esc(who)+'’s percentage in each subject next to the section and class averages. The table above has the same numbers.">'+
+    '<div class="cc-y" aria-hidden="true">'+ticks.map(function(v){return '<span style="bottom:'+v+'%">'+v+'</span>';}).join('')+'<span class="cc-y33" style="bottom:33%">33</span></div>'+
+    '<div class="cc-plot"><div class="cc-fail" aria-hidden="true"></div>'+ticks.slice(1).map(function(v){return '<i class="cc-grid" style="bottom:'+v+'%"></i>';}).join('')+
+    '<div class="cc-pass" style="bottom:33%" aria-hidden="true"></div>'+
+    '<div class="cc-groups">'+rows.map(function(x){
+      var lab=x.name+': '+(x.ab?'absent':x.me!=null?pct1(x.me):'no marks')+', section average '+(x.sec!=null?pct1(x.sec):'–')+', class average '+(x.cls!=null?pct1(x.cls):'–');
+      return '<div class="cc-g" tabindex="0" aria-label="'+esc(lab)+'">'+
+        (x.ab?'<span class="cc-b b-me ab"><em>Absent</em></span>':bar('b-me',x.me,true))+bar('b-sec',x.sec)+bar('b-cls',x.cls)+
+        '<span class="cc-tip" aria-hidden="true"><span class="cc-tt">'+esc(x.name)+'</span>'+
+        (x.ab?'<span class="cc-tr"><i class="k-me"></i><b>Absent</b> '+esc(who)+'</span>':tipRow('k-me',x.me,who))+tipRow('k-sec',x.sec,'Section average')+tipRow('k-cls',x.cls,'Class average')+'</span></div>';
+    }).join('')+'</div></div>'+
+    '<span class="cc-unit hint" aria-hidden="true">%</span>'+
+    '<div class="cc-x" aria-hidden="true">'+rows.map(function(x){return '<span><b>'+esc(x.name)+'</b>'+(x.ab?gradeChip(0):x.me!=null?gradeChip(x.me):'')+'</span>';}).join('')+'</div>'+
+    '</div></div></section>';
 }
 function viewExamReport(){
   var wait=loadingBody();
@@ -736,9 +1039,13 @@ function viewExamReport(){
   var R=secResults(E.head,E.sec,ex),C=classResults(E.head,ex);
   var r=R.rolls[rkey(E.roll)],secRank=rankOf(R.overall,r.pct),clsRank=rankOf(C.overall,r.pct),entered=R.subjects.some(function(s){return s.e;});
   var fcid=R.subjects[0]?R.subjects[0].c.id:null,fi=fcid?fatherInfo(fcid,r.roll):null;
-  h+='<section class="card report"><div class="er-head"><div class="er-id"><p class="er-eyebrow">'+esc(ex.name)+' · result</p><h2 dir="auto">'+esc(r.name||'Roll '+r.roll)+'</h2>'+
-    (fi&&fi.father?'<p class="er-father" dir="auto"><span class="hint">Father name</span> <b>'+esc(fi.father)+'</b></p>':fi&&fi.loaded&&fcid?'<p class="hint noprint" style="margin:0">Father name not added yet. Click the roll number to add it.</p>':'')+
-    '<div class="er-meta"><span class="chip">Roll '+(fcid?rollBtn(fcid,r.roll,'mono'):esc(r.roll))+'</span><span class="chip">'+esc(E.head)+'</span>'+(E.sec?'<span class="chip blue">'+esc(E.sec)+'</span>':'')+'<span class="chip">'+esc(r.shift)+'</span></div></div>'+
+  /* The roll number is the main heading; the student and father names sit under it. */
+  h+='<section class="card report"><div class="er-head"><div class="er-id"><p class="er-eyebrow">'+esc(ex.name)+' · result</p><h2>Roll <span class="mono">'+esc(r.roll)+'</span></h2>'+
+    (r.name?'<p class="er-father er-sname" dir="auto"><span class="hint">Student name</span> <b>'+esc(r.name)+'</b></p>'
+      :fcid?'<p class="hint noprint" style="margin:0">Student name not added yet. <button type="button" class="linkbtn" data-act="stuinfo" data-cid="'+esc(fcid)+'" data-r="'+esc(r.roll)+'">Add it</button></p>':'')+
+    (fi&&fi.father?'<p class="er-father" dir="auto"><span class="hint">Father name</span> <b>'+esc(fi.father)+'</b></p>'
+      :fi&&fi.loaded&&fcid?'<p class="hint noprint" style="margin:0">Father name not added yet. <button type="button" class="btn small" data-act="stuinfo" data-cid="'+esc(fcid)+'" data-r="'+esc(r.roll)+'">Add father name</button></p>':'')+
+    '<div class="er-meta"><span class="chip">'+esc(E.head)+'</span>'+(E.sec?'<span class="chip blue">'+esc(E.sec)+'</span>':'')+'<span class="chip">'+esc(r.shift)+'</span></div></div>'+
     '<div class="er-actions noprint"><button class="btn small" data-act="erstep" data-v="-1">‹ Previous roll</button><button class="btn small" data-act="erstep" data-v="1">Next roll ›</button><button class="btn small primary" data-act="erprint">🖨 Print</button></div></div>';
   if(!entered)return h+'<p class="muted">No marks are entered for '+esc(E.sec||E.head)+' in '+esc(ex.name)+' yet.</p></section></div>';
   h+='<div class="tally tiles"><div><b>'+pct1(r.pct)+'</b><small>'+(r.max?(Math.round(r.got*100)/100)+' of '+r.max+' marks':'Overall')+'</small></div>'+
@@ -755,7 +1062,7 @@ function viewExamReport(){
     '<p class="hint">A subject % in red is below the section average. An absent subject counts as 0 in the overall %.</p></section>';
   h+=erChart(R,C,r);
   /* every section of this class, side by side */
-  h+='<section class="card"><h3>All sections of '+esc(E.head)+'</h3><p class="hint">Average % in each subject. This student&#39;s section is highlighted.</p><div class="tbl-wrap"><table><thead><tr><th>Section</th>'+C.subOrder.map(function(k){return '<th>'+esc(C.subj[k].name)+'</th>';}).join('')+'<th>Overall</th><th>Students</th></tr></thead><tbody>'+
+  h+='<section class="card noprint"><h3>All sections of '+esc(E.head)+'</h3><p class="hint">Average % in each subject. This student&#39;s section is highlighted.</p><div class="tbl-wrap"><table><thead><tr><th>Section</th>'+C.subOrder.map(function(k){return '<th>'+esc(C.subj[k].name)+'</th>';}).join('')+'<th>Overall</th><th>Students</th></tr></thead><tbody>'+
     C.secs.map(function(S2){var me=S2.sec===E.sec,by={};S2.subjects.forEach(function(s){by[s.key]=s;});
       return '<tr'+(me?' class="hl"':'')+'><td>'+(me?'<b>':'')+esc(S2.sec||E.head)+(me?'</b>':'')+'</td>'+C.subOrder.map(function(k){return '<td class="mono">'+(by[k]?pct1(by[k].avg):'<span class="muted">n/a</span>')+'</td>';}).join('')+'<td class="mono"><b>'+pct1(S2.avg)+'</b></td><td class="mono">'+S2.order.length+'</td></tr>';
     }).join('')+'<tr class="total"><td><b>Whole class</b></td>'+C.subOrder.map(function(k){return '<td class="mono">'+pct1(C.subj[k].avg)+'</td>';}).join('')+'<td class="mono"><b>'+pct1(C.avg)+'</b></td><td class="mono">'+C.secs.reduce(function(n,S2){return n+S2.order.length;},0)+'</td></tr></tbody></table></div></section>';
@@ -843,14 +1150,15 @@ function exportExam(eid){
   classList().forEach(function(c){var p=splitName(c.name),k=p.head+'|'+p.sec;if(!groups[k]){groups[k]={head:p.head,sec:p.sec,regs:[]};order.push(k);}groups[k].regs.push(c);});
   if(!order.length){toast('No classes to export.');return;}
   order.sort(function(a,b){return a.localeCompare(b,undefined,{numeric:true});});
-  var wb=XLSX.utils.book_new(),used={summary:1},sum=[[ex.name+' · marks'],[],['Class','Section','Students','Subjects','Subjects not entered','Average %']],sheets=[],any=false;
+  var mine=!ui.admin,by=mine?' · '+teacherLabel(ui.email):''; /* a teacher's file: only their subjects, named after them */
+  var wb=XLSX.utils.book_new(),used={summary:1},sum=[[ex.name+' · marks'+by],[],['Class','Section','Students','Subjects','Subjects not entered','Average %']],sheets=[],any=false;
   order.forEach(function(k){
     var g=groups[k],regs=g.regs.slice().sort(function(a,b){return (a.createdAt||0)-(b.createdAt||0)||(a.subject||'').localeCompare(b.subject||'');});
     var rolls=[],names={},seen={};
     regs.forEach(function(c){c.students.forEach(function(st){if(!seen[st.roll]){seen[st.roll]=1;rolls.push(st.roll);}if(st.name&&!names[st.roll])names[st.roll]=st.name;});});
     var ents=regs.map(function(c){return emOf(c.id,eid);});if(ents.some(Boolean))any=true;
     var head=['Roll','Name'].concat(regs.map(function(c,i){return (c.subject||'Register')+(ents[i]?' ('+ents[i].total+')':'');})).concat(['Obtained','Total','%']);
-    var rows=[[g.head+(g.sec?' · '+g.sec:'')+' · '+ex.name],head],SG=0,SM=0;
+    var rows=[[g.head+(g.sec?' · '+g.sec:'')+' · '+ex.name+by],head],SG=0,SM=0;
     rolls.forEach(function(roll){
       var row=[roll,names[roll]||''],got=0,max=0;
       regs.forEach(function(c,i){var st=c.students.filter(function(x){return x.roll===roll;})[0],e=ents[i],v=st&&e?e.marks[st.id]:null;
@@ -864,11 +1172,11 @@ function exportExam(eid){
   var ss=XLSX.utils.aoa_to_sheet(sum);ss['!cols']=[{wch:34},{wch:10},{wch:10},{wch:10},{wch:18},{wch:12}];
   XLSX.utils.book_append_sheet(wb,ss,'Summary');
   sheets.forEach(function(p){XLSX.utils.book_append_sheet(wb,p[1],p[0]);});
-  XLSX.writeFile(wb,'GCS-'+(ex.name.replace(/[^\w\- ]+/g,'').trim().replace(/\s+/g,'-')||'exam')+'.xlsx');
+  XLSX.writeFile(wb,'GCS-'+(ex.name.replace(/[^\w\- ]+/g,'').trim().replace(/\s+/g,'-')||'exam')+(mine?'-'+String(ui.email).split('@')[0].replace(/[^\w.\-]+/g,''):'')+(SHIFT==='all'?'':'-'+SHIFT)+'.xlsx');
   toast(any?'Excel downloaded: '+ex.name+', '+order.length+' section'+(order.length===1?'':'s')+'.':'Excel downloaded, but no marks are entered for '+ex.name+' yet.');
 }
 function regMonthsView(c){
-  if(attHidden())return '<section class="empty"><h2>Attendance is turned off</h2><p class="muted">The registrar has turned off attendance for teachers for now.</p></section>';
+  if(attHidden())return '<section class="empty"><h2>Attendance is turned off</h2><p class="muted">'+(attOff()?'Attendance is turned off for now.':'The registrar has turned off attendance for teachers for now.')+'</p></section>';
   var months=Object.keys((S.mt&&S.mt[c.id])||{}).filter(monthVisible).sort();
   var open=openMonths().filter(function(m){return months.indexOf(m)<0;});
   var h='<div class="stack">';
@@ -907,9 +1215,13 @@ function cls(){return ui.view==='adminclass'?ui.admC:S.classes[ui.cid];}
 function isFuture(d){return d>todayISO();}
 function activeClasses(){return Object.keys(S.classes).map(function(k){return S.classes[k];}).filter(function(c){return !c.archived&&!c.ext;});}
 /* Reports also see classes loaded only for a teacher's student lookup (ext). */
-function reportClasses(){return Object.keys(S.classes).map(function(k){return S.classes[k];}).filter(function(c){return !c.archived;});}
+/* Shift switch: a register belongs to the chosen shift when it has students of that shift. Lists people see
+   (classes, sections, reports) hide the others; checks across the college (roll numbers, merging) use every register. */
+function inShift(c){return SHIFT==='all'||c.students.length>0||allOf(c).length===0;} /* empty registers show in both shifts */
+function allReportClasses(){return Object.keys(S.classes).map(function(k){return S.classes[k];}).filter(function(c){return !c.archived;});}
+function reportClasses(){return allReportClasses().filter(inShift);}
 function regsOfR(head,sec){return reportClasses().filter(function(c){var s=splitName(c.name);return s.head===head&&(sec==null||s.sec===sec);});}
-function classList(){return activeClasses().filter(function(c){return isMgr()||!!ui.admin||ui.noAssign||(c.assign||[]).some(function(a){return a.email===ui.email;});}).sort(function(a,b){return (a.createdAt||0)-(b.createdAt||0);});}
+function classList(){return activeClasses().filter(inShift).filter(function(c){return isMgr()||!!ui.admin||ui.noAssign||(c.assign||[]).some(function(a){return a.email===ui.email;});}).sort(function(a,b){return (a.createdAt||0)-(b.createdAt||0);});}
 function dayOf(cid,date){return (S.att[cid]&&S.att[cid][date])||{};}
 function dayCounts(c,date){var m=dayOf(c.id,date),P=0,A=0,L=0;c.students.forEach(function(s){var v=m[s.id];if(v==='P')P++;else if(v==='A')A++;else if(v==='L')L++;});return {P:P,A:A,L:L,N:c.students.length,U:c.students.length-P-A-L};}
 
@@ -983,34 +1295,40 @@ function dbCreateClass(c){
 function dbUpdateClass(c){
   run(async function(){chk(await sb.from('classes').update({name:c.name,subject:c.subject||'',threshold:c.threshold,leave_as_present:c.leaveAsPresent}).eq('id',c.id));});
 }
-function dbUpdateStudent(s){
-  run(async function(){chk(await sb.from('students').update({roll:s.roll,name:s.name||'',shift:s.shift==='Evening'?'Evening':'Morning'}).eq('id',s.id));});
+function dbUpdateStudent(s,details){
+  var u={roll:s.roll,name:s.name||'',shift:s.shift==='Evening'?'Evening':'Morning'};
+  if(details){u.father_name=s.father||null;u.father_phone=s.phone||null;u.info_updated_by=ui.email;u.info_updated_at=new Date().toISOString();}
+  run(async function(){chk(await sb.from('students').update(u).eq('id',s.id));});
 }
 function dbDeleteClass(id){
   run(async function(){chk(await sb.from('classes').delete().eq('id',id));});
 }
 
 /* ---------- loading from Supabase ---------- */
-async function fetchAll(table,orders){
+async function fetchAll(table,orders,onPage){
   var out=[],from=0,step=1000;
   for(;;){
     var q=sb.from(table).select('*');
     orders.forEach(function(o){q=q.order(o);});
     var r=chk(await q.range(from,from+step-1));
+    if(onPage)onPage();
     out=out.concat(r.data||[]);
     if(!r.data||r.data.length<step)break;
     from+=step;
   }
   return out;
 }
-async function loadAll(){
-  var res=await Promise.all([fetchAll('classes',['id']),fetchAll('students',['id']),fetchAll('attendance_days',['class_id','day']),fetchAll('class_teachers',['id']).catch(function(){return null;}),fetchAll('closed_months',['month']).catch(function(){return null;}),fetchAll('programs',['sort_no','name']).catch(function(){return null;}),fetchAll('attendance_months',['month']).catch(function(){return null;}),fetchAll('monthly_totals',['class_id','month']).catch(function(){return null;}),fetchAll('app_settings',['key']).catch(function(){return null;}),fetchAll('exams',['created_at']).catch(function(){return null;}),fetchAll('exam_marks',['class_id','exam_id']).catch(function(){return null;})]);
+/* onTick (optional) is called once per page fetched and once per extra query, to drive a progress bar. */
+async function loadAll(quiet,onTick){
+  var t=onTick||null;
+  var res=await Promise.all([fetchAll('classes',['id'],t),fetchAll('students',['id'],t),fetchAll('attendance_days',['class_id','day'],t),fetchAll('class_teachers',['id'],t).catch(function(){return null;}),fetchAll('closed_months',['month'],t).catch(function(){return null;}),fetchAll('programs',['sort_no','name'],t).catch(function(){return null;}),fetchAll('attendance_months',['month'],t).catch(function(){return null;}),fetchAll('monthly_totals',['class_id','month'],t).catch(function(){return null;}),fetchAll('app_settings',['key'],t).catch(function(){return null;}),fetchAll('exams',['created_at'],t).catch(function(){return null;}),fetchAll('exam_marks',['class_id','exam_id'],t).catch(function(){return null;})]);
   ui.noExams=(res[9]===null||res[10]===null);
   var exams=(res[9]||[]).map(function(r){return {id:r.id,name:r.name,total:r.total_marks||100,pass:r.pass_pct==null?33:+r.pass_pct,open:!!r.open,created:r.created_at||''};}),em={};
   (res[10]||[]).forEach(function(r){(em[r.class_id]||(em[r.class_id]={}))[r.exam_id]={total:r.total||100,marks:r.marks||{},by:r.updated_by||'',at:r.updated_at||''};});
   var next={classes:{},att:{},by:{},closed:{}};
   ui.noSettings=(res[8]===null);
-  (res[8]||[]).forEach(function(r){if(r.key==='attendance_hidden')next.attHidden=r.value===true;if(r.key==='demo_mode')next.demo=r.value===true;});
+  next.marksLock=true; /* default: submitted marks are locked */
+  (res[8]||[]).forEach(function(r){if(r.key==='attendance_hidden')next.attHidden=r.value===true;if(r.key==='demo_mode')next.demo=r.value===true;if(r.key==='marks_lock')next.marksLock=r.value!==false;if(r.key==='attendance_off')next.attOff=r.value===true;});
   ui.noMonthly=(res[6]===null||res[7]===null);next.months={};next.mt={};
   (res[6]||[]).forEach(function(r){next.months[r.month]=!!r.open;});
   (res[7]||[]).forEach(function(r){(next.mt[r.class_id]||(next.mt[r.class_id]={}))[r.month]={delivered:r.delivered||0,att:r.attended||{},by:r.updated_by||'',at:r.updated_at||''};});
@@ -1022,7 +1340,7 @@ async function loadAll(){
     next.classes[c.id]={id:c.id,name:c.name,subject:c.subject||'',threshold:c.threshold,leaveAsPresent:!!c.leave_as_present,nextIdx:c.next_idx||0,students:[],assign:[],createdAt:Date.parse(c.created_at)||0,archived:!!c.archived_at};
   });
   (res[3]||[]).forEach(function(a){var c=next.classes[a.class_id];if(c)c.assign.push({id:a.id,email:a.teacher_email,from:a.from_day,to:a.to_day||null});});
-  res[1].forEach(function(s){var c=next.classes[s.class_id];if(c)c.students.push({id:s.id,idx:s.idx,roll:s.roll,name:s.name||'',shift:s.shift==='Evening'?'Evening':'Morning',pp:s.prior_present||0,ph:s.prior_held||0});});
+  res[1].forEach(function(s){var c=next.classes[s.class_id];if(c)c.students.push({id:s.id,idx:s.idx,roll:s.roll,name:s.name||'',father:s.father_name||'',phone:s.father_phone||'',shift:s.shift==='Evening'?'Evening':'Morning',pp:s.prior_present||0,ph:s.prior_held||0});});
   Object.keys(next.classes).forEach(function(k){next.classes[k].students.sort(function(a,b){return a.idx-b.idx;});});
   res[2].forEach(function(d){
     var c=next.classes[d.class_id];if(!c)return;
@@ -1033,9 +1351,31 @@ async function loadAll(){
   });
   next.exams=exams;next.em=em;ui.rptLoaded={};ui.rptErr='';
   var nr=await sb.from('notifications').select('*').eq('recipient',ui.email).order('created_at',{ascending:false}).limit(100);
-  ui.noNotif=!!nr.error;next.notifs=nr.data||[];
-  S=next;
+  ui.noNotif=!!nr.error;next.notifs=nr.data||[];if(t)t();
+  var mr=await sb.from('marks_change_requests').select('*').order('created_at',{ascending:false}).limit(2000);
+  ui.noMcr=!!mr.error;next.mcr=mr.data||[];if(t)t();
+  if(quiet&&refreshBlocked())return false; /* the user started editing while we fetched: keep their state */
+  S=next;lastLoad=Date.now();
+  return true;
 }
+/* ---------- keeping data fresh: marks, attendance and requests saved by other users appear without reloading ----------
+   A quiet refresh runs when the tab comes back into view, on menu navigation, and every 2 minutes while visible.
+   It never runs while something is being saved or edited, or while the cursor is in a text field. */
+var lastLoad=0,refreshing=false;
+function refreshBlocked(){
+  if(ui.auth!=='in'||ui.loading||ui.demoBusy||inflight||Object.keys(dayTimers).length)return true;
+  if((ui.ee&&(ui.ee.dirty||ui.ee.saving))||(ui.ae&&ui.ae.dirty))return true;
+  var a=document.activeElement;if(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))return true;
+  return !!document.querySelector('dialog[open]');
+}
+function quietRefresh(maxAge){
+  if(refreshing||refreshBlocked()||Date.now()-lastLoad<maxAge)return;
+  refreshing=true;
+  loadAll(true).then(function(ok){refreshing=false;if(ok&&!refreshBlocked())render();},function(e){refreshing=false;console.error('Background refresh failed',e);});
+}
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')quietRefresh(30000);});
+window.addEventListener('focus',function(){quietRefresh(30000);});
+setInterval(function(){if(document.visibilityState==='visible')quietRefresh(120000);},30000);
 function startLoad(){
   ui.loading=true;ui.loadError='';render();
   loadAll().then(function(){ui.loading=false;render();},function(e){
@@ -1289,7 +1629,7 @@ function exportMonth(){
   var ss=XLSX.utils.aoa_to_sheet(sum);ss['!cols']=[{wch:34},{wch:10},{wch:10},{wch:10},{wch:18},{wch:13},{wch:22}];
   XLSX.utils.book_append_sheet(wb,ss,'Summary');
   sheets.forEach(function(p){XLSX.utils.book_append_sheet(wb,p[1],p[0]);});
-  XLSX.writeFile(wb,'GCS-attendance-'+m+'.xlsx');
+  XLSX.writeFile(wb,'GCS-attendance-'+m+(SHIFT==='all'?'':'-'+SHIFT)+'.xlsx');
   toast(anyMarked?'Excel downloaded: '+order.length+' section'+(order.length===1?'':'s')+', '+mName+'.':'Excel downloaded, but nothing is entered for '+mName+' yet.');
 }
 function exportCsv(){
@@ -1353,7 +1693,7 @@ function toast(msg,undo){
 /* ---------- views ---------- */
 function topbar(title,sub,back){
   return '<header class="top">'+(back?'<button class="icon-btn" data-act="'+(back==='admin'?'adminhome':typeof back==='string'?back:'home')+'" aria-label="Back">←</button>':'')+
-    '<div class="ttl"><h1 dir="auto">'+esc(title)+'</h1>'+(sub?'<p class="sub">'+esc(sub)+'</p>':'')+'</div>'+
+    '<div class="ttl"><h1 dir="auto">'+esc(title)+(SHIFT==='all'?'':' <span class="shift-badge" title="Only '+esc(shiftWord().toLowerCase())+' students are shown. Change it in the menu.">'+esc(shiftWord())+'</span>')+'</h1>'+(sub?'<p class="sub">'+esc(sub)+'</p>':'')+shiftSeg()+'</div>'+
     '<span class="save'+(ui.save==='error'?' err':'')+'" id="saveState" aria-live="polite">'+saveText()+'</span></header>';
 }
 function viewSignIn(){
@@ -1377,21 +1717,22 @@ var ICONS={
   attreport:'<circle cx="9" cy="7.5" r="3.5"/><path d="M2.5 21c.6-3.8 3.1-6 6.5-6 1.4 0 2.6.4 3.6 1"/><rect x="14" y="12" width="8" height="9" rx="1.5"/><path d="M14 15h8M16.5 17.8l1.2 1.2 2-2"/>',
   report:'<circle cx="12" cy="7.5" r="3.5"/><path d="M5 21c.6-3.8 3.4-6 7-6s6.4 2.2 7 6"/><path d="M16.5 3.5l1.2 1.2 2.3-2.3"/>',
   reports:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
-  admins:'<path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>'
+  admins:'<path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+  settings:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>'
 };
 function navItems(){
   var it=[{v:'home',label:'Dashboard'}];
   if(!attHidden())it.push({v:'att',label:'Attendance'});
-  it.push({v:'exams',label:'Exams'});
+  it.push({v:'exams',label:'Exams',badge:isMgr()&&!ui.noMcr?mcrPending().length:0});
   if(!ui.noNotif&&(!ui.admin||(S.notifs||[]).length))it.push({v:'notifs',label:'Notifications',icon:'bell',badge:unreadNotifs()});
   it.push({v:'exreport',label:'Exam report',icon:'report'});
   if(!attHidden())it.push({v:'attreport',label:'Attendance report',icon:'attreport'});
   it.push({v:'classes',label:isMgr()||ui.admin?'Classes':'My classes'});
   if(isMgr())it.push({v:'sections',label:'Sections',icon:'sections'});
   if(ui.admin)it.push({v:'teachers',label:'Teachers'});
-  if(isMgr())it.push({v:'assign',label:'Assign'});
-  if(ui.admin)it.push({v:'admin',label:'Reports',icon:'reports'});
+  if(ui.admin&&!attOff())it.push({v:'admin',label:'Reports',icon:'reports'});
   if(ui.admin&&ui.admin.super)it.push({v:'manage',label:'Admins',icon:'admins'});
+  if(isMgr())it.push({v:'settings',label:'Settings',icon:'settings'});
   return it;
 }
 function navSection(){
@@ -1405,9 +1746,10 @@ function navSection(){
 }
 function viewNav(){
   var cur=navSection(),role=ui.admin?(ui.admin.super?'Super admin':ui.admin.manager?'Manager':'Admin'):'Teacher';
-  return '<nav class="nav" aria-label="Main menu"><div class="brand">GCS Register'+(S.demo?' <span class="demo-badge" title="Demo mode is on: test marks are shown">DEMO</span>':'')+'</div>'+navItems().map(function(n){
+  return '<nav class="nav" aria-label="Main menu"><div class="brand">GCS Register'+(S.demo?' <span class="demo-badge" title="Demo mode is on: test marks and attendance are shown">DEMO</span>':'')+'</div>'+
+    shiftSeg()+navItems().map(function(n){
     return '<button data-act="nav" data-v="'+n.v+'"'+(cur===n.v?' aria-current="page"':'')+'><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICONS[n.icon||n.v]+'</svg><span>'+esc(n.label)+'</span>'+(n.badge?'<span class="badge" aria-label="'+n.badge+' new">'+n.badge+'</span>':'')+'</button>';
-  }).join('')+'<div class="who"><b>'+esc(role)+'</b><br>'+esc(ui.email)+'<br><button class="linkbtn" data-act="signout">Sign out</button></div></nav>';
+  }).join('')+'<div class="who"><b>'+esc(role)+'</b><br>'+esc(ui.email)+'<br><button class="linkbtn" data-act="nav" data-v="password">Change password</button><br><button class="linkbtn" data-act="signout">Sign out</button></div></nav>';
 }
 
 /* ---------- dashboard ---------- */
@@ -1432,7 +1774,7 @@ function viewHome(){
   var un=!ui.admin?unreadNotifs():0;
   if(un)h+='<section class="card notif new" role="status"><h3 style="margin:0 0 4px">The registrar changed marks you submitted</h3><p class="hint" style="margin:0 0 8px">'+un+' new notification'+(un===1?'':'s')+'. See exactly which students&#39; marks changed.</p><button class="btn primary" data-act="nav" data-v="notifs">View notifications</button></section>';
   h+='<div class="tally tiles"><div><b>'+Object.keys(groups).length+'</b><small>Sections</small></div><div><b>'+list.length+'</b><small>Registers</small></div><div><b>'+students+'</b><small>Students</small></div>'+(attHidden()?'':'<div><b>'+done+'<span class="of">/'+mine.length+'</span></b><small>'+esc(fmtMonthShort(cm))+' entered</small></div>')+'</div>';
-  if(isMgr())h+='<div class="row"><button class="btn primary" data-act="nav" data-v="att">Attendance months</button><button class="btn" data-act="newclass">+ Add class</button><button class="btn" data-act="nav" data-v="admin">Reports</button></div>';
+  if(isMgr())h+='<div class="row">'+(attOff()?'':'<button class="btn primary" data-act="nav" data-v="att">Attendance months</button>')+'<button class="btn'+(attOff()?' primary':'')+'" data-act="newclass">+ Add class</button>'+(attOff()?'':'<button class="btn" data-act="nav" data-v="admin">Reports</button>')+'</div>';
   if(!list.length){
     h+=isMgr()?'<section class="empty"><h2>Add your first class</h2><p class="muted">Choose the year, class and subjects, then add its sections. Add students and assign teachers from Classes.</p><div class="row"><button class="btn primary" data-act="newclass">Add a class</button></div></section>'
       :'<section class="empty"><h2>No classes assigned yet</h2><p class="muted">Your manager adds classes and assigns them to teachers. Once a class is assigned to you it appears here.</p></section>';
@@ -1451,20 +1793,37 @@ function viewHome(){
   if(oe.length)h+='<section><h2 style="margin-bottom:10px">Exams open for marks</h2><ul class="classes">'+oe.map(function(ex){
     return '<li><button class="class-card" data-act="exopen" data-id="'+esc(ex.id)+'"><span class="cc-top"><span><span class="cc-name">'+esc(ex.name)+'</span><br><span class="cc-sub">'+(seesAllMonths()?'All registers':'Your subjects')+'</span></span></span>'+exProgress(mine,ex)+'</button></li>';
   }).join('')+'</ul></section>';
-  return h+'</div><p class="hint signed">Signed in as '+esc(ui.email)+' · <button class="linkbtn" data-act="signout">Sign out</button></p>';
+  return h+'</div><p class="hint signed">Signed in as '+esc(ui.email)+' · <button class="linkbtn" data-act="nav" data-v="password">Change password</button> · <button class="linkbtn" data-act="signout">Sign out</button></p>';
 }
 
 /* ---------- classes, grouped by year · class → section → subjects ---------- */
 function splitName(n){var p=n.split(' · '),i=p.length>=3&&/^Section /.test(p[p.length-1])?p.length-1:-1;return i<0?{head:n,sec:''}:{head:p.slice(0,i).join(' · '),sec:p[i]};}
+/* Teachers: one flat list of their own subjects. No year tabs, collapsible groups or "with a teacher" counts
+   (every subject here is theirs). The year is shown only when they teach in more than one. */
+function viewMyClasses(){
+  var t=todayISO(),list=classList(),h=topbar('My classes',list.length?list.length+' subject'+(list.length===1?'':'s')+' assigned to you':'Your subjects',false);
+  var years=YEARS.filter(function(y){return list.some(function(c){return c.name.indexOf(y)===0;});}),showYear=years.length>1;
+  h+='<div class="stack">'+monthExportCard();
+  if(!list.length)return h+(SHIFT!=='all'?'<section class="empty"><h2>No '+esc(shiftWord().toLowerCase())+' classes</h2><p class="muted">None of your subjects has '+(SHIFT==='Morning'?'morning':'evening')+'-shift students. Choose another shift in the menu.</p></section></div>':
+    '<section class="empty"><h2>No classes assigned yet</h2><p class="muted">The registrar assigns subjects to teachers. Once one is assigned to you it appears here.</p></section></div>');
+  var num=function(a,b){return a.localeCompare(b,undefined,{numeric:true});};
+  var tiles=list.slice().sort(function(a,b){return num(a.name,b.name)||(a.subject||'').localeCompare(b.subject||'');});
+  return h+'<div class="card"><ul class="subrows">'+tiles.map(function(c){
+    var sp=splitName(c.name),y=yearOf(c.name),hd=sp.head.indexOf(y+' · ')===0?sp.head.slice(y.length+3):sp.head,n=c.students.length;
+    return '<li><div class="subrow"><button class="subopen" data-act="open" data-cid="'+esc(c.id)+'"><span><b>'+esc(hd)+'</b>'+(sp.sec?' · <b>'+esc(sp.sec)+'</b>':'')+(showYear?' <span class="hint">('+esc(y)+')</span>':'')+
+      '<br><span class="tline">'+esc(c.subject||'Register')+' · '+n+' student'+(n===1?'':'s')+'</span></span>'+statusChip(c,t)+'</button></div></li>';
+  }).join('')+'</ul></div></div>';
+}
 function viewClasses(){
-  var t=todayISO(),h=topbar(isMgr()||ui.admin?'Classes':'My classes','Grouped by class and section',false),wait=loadingBody();
+  if(!isMgr()&&!ui.admin){var w0=loadingBody();return w0?topbar('My classes','',false)+w0:viewMyClasses();}
+  var t=todayISO(),h=topbar('Classes','Grouped by class and section',false),wait=loadingBody();
   if(wait)return h+wait;
   var all=classList(),cnt={};YEARS.forEach(function(y){cnt[y]=all.filter(function(c){return c.name.indexOf(y)===0;}).length;});
   /* Open on a year that has classes, unless the user picked one. */
   if(!ui.cFilterSet&&!cnt[ui.cFilter||YEARS[0]]){var fy=YEARS.filter(function(y){return cnt[y];})[0];if(fy)ui.cFilter=fy;}
   var f=ui.cFilter||YEARS[0],list=all.filter(function(c){return !f||c.name.indexOf(f)===0;});
   h+='<nav class="yeartabs" aria-label="Year">'+YEARS.map(function(y){return '<button data-act="cfilter" data-v="'+y+'" aria-pressed="'+(f===y)+'"><span>'+y+'</span><span class="ycount">'+cnt[y]+' '+(isMgr()||ui.admin?'register':'subject')+(cnt[y]===1?'':'s')+'</span></button>';}).join('')+'</nav>';
-  h+='<div class="stack">'+monthExportCard()+(isMgr()?dupBlock():'')+(isMgr()?'<div class="row"><button class="btn primary" data-act="newclass">+ Add class</button>'+(ui.noPrograms?'':'<button class="btn" data-act="programs">Class names</button>')+'</div>':'');
+  h+='<div class="stack">'+shiftNote('sections and subjects')+monthExportCard()+(isMgr()?dupBlock():'')+(isMgr()?'<div class="row"><button class="btn primary" data-act="newclass">+ Add class</button>'+(ui.noPrograms?'':'<button class="btn" data-act="programs">Class names</button>')+'</div>':'');
   if(list.length)h+='<div class="row" style="justify-content:flex-end;gap:6px;margin-bottom:-6px"><button class="btn small" data-act="togall" data-v="1">Expand all</button><button class="btn small" data-act="togall" data-v="0">Collapse all</button></div>';
   if(!list.length)return h+'<section class="empty"><p class="muted">'+(f?'No '+esc(f)+' classes yet.':'No classes yet.')+'</p></section>'+'</div>';
   var heads={},order=[];
@@ -1556,20 +1915,24 @@ function yearOf(name){return String(name||'').split(' · ')[0];}
 function rkey(r){return String(r==null?'':r).trim().toLowerCase();}
 function secLabel(name){var y=yearOf(name);return name.indexOf(y+' · ')===0?name.slice(y.length+3):name;}
 function rollSections(year){
-  var m={};reportClasses().forEach(function(c){if(yearOf(c.name)!==year)return;c.students.forEach(function(s){var k=rkey(s.roll);if(k)(m[k]||(m[k]={}))[c.name]=1;});});return m;
+  var m={};allReportClasses().forEach(function(c){if(yearOf(c.name)!==year)return;allOf(c).forEach(function(s){var k=rkey(s.roll);if(k)(m[k]||(m[k]={}))[c.name]=1;});});return m;
 }
 function rollElsewhere(idx,roll,here){return Object.keys(idx[rkey(roll)]||{}).filter(function(n){return n!==here;});}
-/* Remove one roll number from every subject register of a section. Their marks there are removed with them. */
-function removeRollFrom(secName,roll){
+/* Remove one roll number from every subject register of a section (server-side, via remove_student),
+   then drop it from the local copy. Their marks there are removed with them. */
+async function removeRollFrom(secName,roll){
   var k=rkey(roll),n=0;
+  var r=await sb.rpc('remove_student',{p_section:secName,p_roll:String(roll).trim()});
+  if(r.error)throw r.error;
   activeClasses().forEach(function(c){if(c.name!==secName)return;
-    c.students.filter(function(s){return rkey(s.roll)===k;}).forEach(function(s){dbDeleteStudent(s.id);n++;});
-    c.students=c.students.filter(function(s){return rkey(s.roll)!==k;});});
+    var all=allOf(c),before=all.length;
+    setAll(c,all.filter(function(s){return rkey(s.roll)!==k;}));
+    n+=before-allOf(c).length;});
   return n;
 }
 function dupStudents(){
   var out=[];YEARS.forEach(function(y){var idx=rollSections(y);Object.keys(idx).forEach(function(k){var secs=Object.keys(idx[k]).sort();if(secs.length>1){
-    var nm='',roll=k;activeClasses().forEach(function(c){if(secs.indexOf(c.name)<0)return;c.students.forEach(function(s){if(rkey(s.roll)===k){roll=s.roll;if(!nm&&s.name)nm=s.name;}});});
+    var nm='',roll=k;activeClasses().forEach(function(c){if(secs.indexOf(c.name)<0)return;allOf(c).forEach(function(s){if(rkey(s.roll)===k){roll=s.roll;if(!nm&&s.name)nm=s.name;}});});
     out.push({year:y,key:k,roll:roll,name:nm,secs:secs});}});});
   return out.sort(function(a,b){return a.year.localeCompare(b.year)||a.roll.localeCompare(b.roll,undefined,{numeric:true});});
 }
@@ -1578,26 +1941,32 @@ function dupBlock(){
   return '<section class="card"><h3 class="warn">Students in more than one section</h3><p class="hint">A student should be in one section only. Choose the section each student belongs to; they are removed from the other sections, together with their marks there.</p><ul class="list">'+d.map(function(x){
     return '<li style="display:block;padding:8px 0"><b>'+esc(x.roll)+'</b>'+(x.name?' · '+esc(x.name):'')+' <span class="hint">('+esc(x.year)+')</span><div class="row" style="gap:6px;margin-top:6px">'+x.secs.map(function(s){
       var key=x.year+'|'+x.key+'|'+s,armed=ui.dupArmed===key;
-      return '<button class="btn small'+(armed?' danger armed':'')+'" data-act="dupkeep" data-k="'+esc(key)+'">'+(armed?'Tap again: keep in '+esc(secLabel(s)):'Keep in '+esc(secLabel(s)))+'</button>';
+      return '<button class="btn small'+(armed?' danger armed':'')+'" data-act="dupkeep" data-k="'+esc(key)+'"'+(ui.dupBusy?' disabled':'')+'>'+(armed?'Tap again: keep in '+esc(secLabel(s)):'Keep in '+esc(secLabel(s)))+'</button>';
     }).join('')+'</div></li>';
   }).join('')+'</ul></section>';
 }
-function dupKeep(key){
-  if(!isMgr())return;
+async function dupKeep(key){
+  if(!isMgr()||ui.dupBusy)return;
   if(ui.dupArmed!==key){ui.dupArmed=key;return render();}
   ui.dupArmed='';var p=key.split('|'),year=p[0],k=p[1],keep=p.slice(2).join('|'),idx=rollSections(year),n=0,from=[];
-  rollElsewhere(idx,k,keep).forEach(function(s){n+=removeRollFrom(s,k);from.push(secLabel(s));});
-  render();toast('Kept in '+secLabel(keep)+'. Removed from '+from.join(', ')+' ('+n+' register'+(n===1?'':'s')+').');
+  ui.dupBusy=true;render();
+  try{
+    var secs=rollElsewhere(idx,k,keep);
+    for(var i=0;i<secs.length;i++){n+=await removeRollFrom(secs[i],k);from.push(secLabel(secs[i]));}
+    toast('Kept in '+secLabel(keep)+'. Removed from '+from.join(', ')+' ('+n+' register'+(n===1?'':'s')+').');
+  }catch(e){
+    toast('Could not fix roll '+k+': '+((e&&e.message)||e));
+  }finally{ui.dupBusy=false;render();}
 }
-function safeNext(c){var m=c.nextIdx||0;c.students.forEach(function(s){if(s.idx+1>m)m=s.idx+1;});c.nextIdx=m;return m;}
+function safeNext(c){var m=c.nextIdx||0;allOf(c).forEach(function(s){if(s.idx+1>m)m=s.idx+1;});c.nextIdx=m;return m;}
 function mergePlan(head,from,to){
   var src=regsOf(head,from),dst=regsOf(head,to),by={};
   dst.forEach(function(c){by[c.subject.toLowerCase()]=c;});
   var pairs=[],moveOver=[],srcSubs={};
   src.forEach(function(c){srcSubs[c.subject.toLowerCase()]=1;if(by[c.subject.toLowerCase()])pairs.push([c,by[c.subject.toLowerCase()]]);else moveOver.push(c);});
   var fillIn=dst.filter(function(c){return !srcSubs[c.subject.toLowerCase()];});
-  var srcStudents=src.length?src[0].students:[],dstRolls={};
-  (dst[0]?dst[0].students:[]).forEach(function(s){dstRolls[s.roll]=1;});
+  var srcStudents=src.length?allOf(src[0]):[],dstRolls={};
+  (dst[0]?allOf(dst[0]):[]).forEach(function(s){dstRolls[s.roll]=1;});
   /* Monthly totals can only be combined when both registers recorded the same lectures delivered that month. */
   var monthClash=[];
   pairs.forEach(function(p){
@@ -1624,19 +1993,19 @@ function mergeForm(M){
 }
 function mergeSections(){
   var M=ui.mg;if(!M||!M.to||M.busy)return;
-  var P=mergePlan(M.head,M.from,M.to),toName=M.head+' · '+M.to,snapshot=P.src.length?P.src[0].students.slice():[],dstSnap=P.dst.length?P.dst[0].students.slice():[];
+  var P=mergePlan(M.head,M.from,M.to),toName=M.head+' · '+M.to,snapshot=P.src.length?allOf(P.src[0]).slice():[],dstSnap=P.dst.length?allOf(P.dst[0]).slice():[];
   if(P.monthClash.length){toast('Cannot merge: lectures delivered differ between the sections for some months.');return;}
   M.busy=true;render();
   run(async function(){
     try{
       for(var i=0;i<P.pairs.length;i++){
         var s=P.pairs[i][0],d=P.pairs[i][1];safeNext(d);
-        var moved=s.students.map(function(st){return {id:st.id,idx:d.nextIdx++,roll:st.roll,name:st.name,pp:st.pp||0,ph:st.ph||0};});
+        var moved=allOf(s).map(function(st){return {id:st.id,idx:d.nextIdx++,roll:st.roll,name:st.name,shift:st.shift,father:st.father,phone:st.phone,pp:st.pp||0,ph:st.ph||0};});
         if(moved.length){
           var rows=moved.map(function(st){return {id:st.id,class_id:d.id,idx:st.idx,roll:st.roll,name:st.name||''};});
           for(var k=0;k<rows.length;k+=400)chk(await sb.from('students').upsert(rows.slice(k,k+400),{onConflict:'id'}));
           chk(await sb.from('classes').update({next_idx:d.nextIdx}).eq('id',d.id));
-          d.students=d.students.concat(moved);s.students=[];
+          setAll(d,allOf(d).concat(moved));setAll(s,[]);
         }
         /* Daily marks: the students now belong to the target register, so save_day finds their new positions. */
         var days=S.att[s.id]||{};
@@ -1661,13 +2030,13 @@ function mergeSections(){
         delete S.classes[s.id];delete S.att[s.id];delete S.mt[s.id];
       }
       for(var j=0;j<P.moveOver.length;j++){var mc=P.moveOver[j];mc.name=toName.slice(0,200);chk(await sb.from('classes').update({name:mc.name}).eq('id',mc.id));
-        if(dstSnap.length){safeNext(mc);var addT=dstSnap.map(function(st){return {id:newId(),roll:st.roll,name:st.name||'',idx:mc.nextIdx++};});await insertStudents(mc.id,addT);chk(await sb.from('classes').update({next_idx:mc.nextIdx}).eq('id',mc.id));mc.students=mc.students.concat(addT);}}
+        if(dstSnap.length){safeNext(mc);var addT=dstSnap.map(function(st){return {id:newId(),roll:st.roll,name:st.name||'',shift:st.shift,idx:mc.nextIdx++};});await insertStudents(mc.id,addT);chk(await sb.from('classes').update({next_idx:mc.nextIdx}).eq('id',mc.id));setAll(mc,allOf(mc).concat(addT));}}
       for(var f=0;f<P.fillIn.length;f++){
         var fc=P.fillIn[f];if(!snapshot.length)continue;safeNext(fc);
-        var add=snapshot.map(function(st){return {id:newId(),roll:st.roll,name:st.name||'',idx:fc.nextIdx++};});
+        var add=snapshot.map(function(st){return {id:newId(),roll:st.roll,name:st.name||'',shift:st.shift,idx:fc.nextIdx++};});
         await insertStudents(fc.id,add);
         chk(await sb.from('classes').update({next_idx:fc.nextIdx}).eq('id',fc.id));
-        fc.students=fc.students.concat(add);
+        setAll(fc,allOf(fc).concat(add));
       }
       ui.mg=null;render();toast('Merged '+M.from+' into '+M.to+'. '+P.students+' student'+(P.students===1?'':'s')+' moved with their attendance.');
     }catch(e){
@@ -1679,8 +2048,8 @@ function mergeSections(){
 }
 /* Students are added once per section at the class level, and go into every subject register of that section. */
 function asBase(){var A=ui.as;if(!A)return null;var r=regsOf(A.head,A.sec);return r.length?r[0]:null;}
-function asCountText(){var b=asBase(),have={},seen={},n=0,dup=0,other=0,idx=b?rollSections(yearOf(b.name)):{};(b?b.students:[]).forEach(function(s){have[s.roll]=1;});
-  if(ui.as.text.trim())parseStudents(ui.as.text,b?b.students:[]).forEach(function(s){if(seen[s.roll])return;seen[s.roll]=1;if(have[s.roll])dup++;else{n++;if(b&&rollElsewhere(idx,s.roll,b.name).length)other++;}});
+function asCountText(){var b=asBase(),have={},seen={},n=0,dup=0,other=0,idx=b?rollSections(yearOf(b.name)):{};(b?allOf(b):[]).forEach(function(s){have[s.roll]=1;});
+  if(ui.as.text.trim())parseStudents(ui.as.text,b?allOf(b):[]).forEach(function(s){if(seen[s.roll])return;seen[s.roll]=1;if(have[s.roll])dup++;else{n++;if(b&&rollElsewhere(idx,s.roll,b.name).length)other++;}});
   return n||dup?n+' to add.'+(dup?' '+dup+' already in this section.':'')+(other?' '+other+' '+(other===1?'is':'are')+' in another section.':''):'One per line: roll number, name. Pasting two columns from Excel or Sheets works too.';}
 function asMovesBlock(A){
   if(!A.moves||!A.moves.length)return '';var M=A.moves,n=M.length;
@@ -1717,8 +2086,8 @@ function addOneStudent(){
 }
 function addStudentsToSection(){
   var A=ui.as,b=asBase();if(!b){toast('Choose a section first.');return;}
-  var gr=genResult(b.students);if(gr.error){toast(gr.msg);return;}
-  var typed=parseStudents(A.text,b.students),list=[],seen={};
+  var gr=genResult(allOf(b));if(gr.error){toast(gr.msg);return;}
+  var typed=parseStudents(A.text,allOf(b)),list=[],seen={};
   typed.forEach(function(s){if(!seen[s.roll]){seen[s.roll]=1;list.push({roll:s.roll,name:s.name,shift:A.shift==='Evening'?'Evening':'Morning'});}});
   gr.list.forEach(function(r){if(!seen[r]){seen[r]=1;list.push({roll:r,name:'',shift:A.shift==='Evening'?'Evening':'Morning'});}});
   if(!list.length){toast('Type, paste or generate at least one student.');return;}
@@ -1726,10 +2095,10 @@ function addStudentsToSection(){
   var moves=list.filter(function(s){return rollElsewhere(idx,s.roll,here).length;}).map(function(s){return {roll:s.roll,from:rollElsewhere(idx,s.roll,here)};});
   if(moves.length&&!A.decide){A.moves=moves;render();var mb=document.getElementById('asMoves');if(mb)mb.scrollIntoView({block:'nearest'});return;}
   if(moves.length&&A.decide==='skip'){var sk={};moves.forEach(function(m){sk[rkey(m.roll)]=1;});list=list.filter(function(s){return !sk[rkey(s.roll)];});}
-  if(moves.length&&A.decide==='move')moves.forEach(function(m){m.from.forEach(function(sec){removeRollFrom(sec,m.roll);});moved++;});
+  if(moves.length&&A.decide==='move')moves.forEach(function(m){m.from.forEach(function(sec){removeRollFrom(sec,m.roll).then(function(){render();},function(e){toast('Could not remove roll '+m.roll+' from '+secLabel(sec)+': '+((e&&e.message)||e));});});moved++;});
   if(!list.length){ui.as=null;resetGen();render();toast('Nothing added: '+moves.length+' student'+(moves.length===1?' is':'s are')+' in another section.');return;}
   regs.forEach(function(c,ri){
-    var have={};c.students.forEach(function(s){have[s.roll]=1;});safeNext(c);
+    var have={};allOf(c).forEach(function(s){have[s.roll]=1;});safeNext(c);
     var add=list.filter(function(s){return !have[s.roll];}).map(function(s){return {id:newId(),roll:s.roll,name:s.name||'',shift:s.shift||'Morning',idx:c.nextIdx++};});
     if(ri===0){added=add.length;skipped=list.length-add.length;}
     if(add.length){c.students=c.students.concat(add);dbAddStudents(c,add);}
@@ -1809,6 +2178,8 @@ function qaRegsIn(Q){return activeClasses().filter(function(c){var sp=splitName(
 function qaSubjects(Q){var seen={},out=[];qaRegsIn(Q).forEach(function(c){var k=(c.subject||'').toLowerCase();if(!seen[k]){seen[k]=1;out.push(c.subject||'');}});return out.sort();}
 function qaTargets(Q){return qaRegsIn(Q).filter(function(c){return Q.subs[(c.subject||'').toLowerCase()];}).sort(function(a,b){return (a.name+a.subject).localeCompare(b.name+b.subject,undefined,{numeric:true});});}
 function regLabel(c){var sp=splitName(c.name);return sp.head.replace(/^(First|Second) Year · /,'')+(sp.sec?' · '+sp.sec:'')+' — '+(c.subject||'Register');}
+/* Bulk assign (one teacher to many sections and subjects at once). No longer in the menu: teachers are assigned
+   per subject from Sections. Kept so it can be put back by re-adding {v:'assign',label:'Assign'} in navItems. */
 function viewQuickAssign(){
   var Q=qaState(),P=ui.tp,h=topbar('Assign','One teacher to many sections and courses at once',false);
   if(!isMgr())return h+'<section class="empty"><p class="muted">Only managers can assign teachers.</p></section>';
@@ -1934,6 +2305,7 @@ function allSections(){
     if(!seen[k]){
       seen[k]=true;
       var regs=regsOf(sp.head,sp.sec);
+      if(!regs.some(inShift))return; /* no students of the chosen shift */
       var tchs=sectionTeachers(sp.head,sp.sec);
       var stCount=regs.length&&regs[0].students?regs[0].students.length:0;
       out.push({
@@ -1975,7 +2347,7 @@ function subTchOpen(cid,anchor){
   var m=document.createElement('div');m.className='ctxmenu';m.setAttribute('role','dialog');m.setAttribute('aria-label',(c.subject||'Subject')+' teacher');
   m.innerHTML='<p class="hint" style="margin:0">'+esc(sp.sec||'')+' · '+esc(sp.head||'')+'</p>'+
     '<h3 style="margin:2px 0 8px">'+esc(c.subject||'General')+'</h3>'+
-    (cur.length?'<div class="ctx-cur">'+cur.map(function(em){return '<div class="ctx-row"><span class="chip blue">'+esc(teacherLabel(em))+'</span><button type="button" class="btn small danger" data-ctx="rm" data-em="'+esc(em)+'">Remove</button></div>';}).join('')+'</div>'
+    (cur.length?'<div class="ctx-cur">'+cur.map(function(em){return '<div class="ctx-row"><span><span class="chip blue">'+esc(teacherLabel(em))+'</span> <span class="subtch-em">'+esc(em)+'</span></span><button type="button" class="btn small danger" data-ctx="rm" data-em="'+esc(em)+'">Remove</button></div>';}).join('')+'</div>'
       :'<p class="hint" style="margin:0 0 6px">No teacher is assigned to this subject.</p>')+
     '<label class="lbl" style="margin-top:6px">'+(cur.length?'Change to':'Assign teacher')+
       '<input class="field" type="search" data-ctx="q" placeholder="Type a name or department…" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="ctxTList" aria-autocomplete="list"></label>'+
@@ -2168,7 +2540,7 @@ function secBulkPlan(regs,text){
   var base=regs[0],ex={},P={add:[],upd:[],same:0,dup:0,noName:0};
   regs.forEach(function(c){c.students.forEach(function(s){var k=s.roll.toLowerCase();var e=ex[k]||(ex[k]={roll:s.roll,name:'',ids:[]});e.ids.push(s.id);if(s.name&&!e.name)e.name=s.name;});});
   var seen={};
-  parseStudents(text||'',base?base.students:[]).forEach(function(s){
+  parseStudents(text||'',base?allOf(base):[]).forEach(function(s){
     var k=s.roll.toLowerCase();
     if(seen[k]){P.dup++;return;}seen[k]=1;
     var e=ex[k];
@@ -2235,12 +2607,73 @@ function secBulkPreviewText(regs,text){
   if(!parts.length)return left.length?'Nothing to change ('+left.join(', ')+').':'No valid lines recognized yet.';
   return parts.join('; ')+'.'+(left.length?' Left unchanged: '+left.join(', ')+'.':'');
 }
-function editStudentInSection(head,sec,oldRoll,newRoll,newName){
+/* ---------- Bulk edit: the section's students as lines "roll ⇥ name ⇥ father ⇥ phone ⇥ shift" (tab or comma
+   separated, so it copies to and from Excel / Sheets). Rows are matched by roll number; only changed details are saved,
+   on every subject register of the section. Roll numbers not in the section are skipped (use Bulk add for those). */
+function secEditText(students){
+  return students.map(function(s){return [s.roll,s.name||'',s.father||'',s.phone||'',s.shift==='Evening'?'Evening':'Morning'].join('\t');}).join('\n');
+}
+function secEditPlan(regs,text){
+  var ex={},P={upd:[],same:0,missing:[],bad:[],dup:0};
+  regs.forEach(function(c){allOf(c).forEach(function(s){var k=rkey(s.roll);var e=ex[k]||(ex[k]={roll:s.roll,cur:{name:s.name||'',father:s.father||'',phone:s.phone||'',shift:s.shift==='Evening'?'Evening':'Morning'},ids:[]});e.ids.push(s.id);});});
+  var seen={};
+  String(text||'').split(/\r?\n/).forEach(function(line,li){
+    if(!line.trim())return;
+    var f=(line.indexOf('\t')>=0?line.split('\t'):line.split(',')).map(function(x){return x.trim().replace(/\s+/g,' ');});
+    var roll=f[0],k=rkey(roll);if(!k)return;
+    if(seen[k]){P.dup++;return;}seen[k]=1;
+    var e=ex[k];if(!e){P.missing.push(roll);return;}
+    /* a column left out keeps its current value; a column given empty clears it (except shift) */
+    var nv={name:f.length>1?f[1]:e.cur.name,father:f.length>2?f[2]:e.cur.father,phone:f.length>3?f[3]:e.cur.phone,shift:e.cur.shift};
+    if(f.length>4&&f[4]){var sh=f[4].toLowerCase();if(/^(e|eve|evening)$/.test(sh))nv.shift='Evening';else if(/^(m|mor|morning)$/.test(sh))nv.shift='Morning';else{P.bad.push('Roll '+roll+': shift must be Morning or Evening');return;}}
+    if(nv.name.length>100||nv.father.length>100){P.bad.push('Roll '+roll+': names can be 100 characters at most');return;}
+    if(nv.phone&&!/^\+?[0-9][0-9 -]{6,18}$/.test(nv.phone)){P.bad.push('Roll '+roll+': phone should be digits, e.g. 03001234567');return;}
+    var ch=['name','father','phone','shift'].filter(function(x){return nv[x]!==e.cur[x];});
+    if(!ch.length){P.same++;return;}
+    P.upd.push({roll:e.roll,ids:e.ids,nv:nv,cur:e.cur,ch:ch});
+  });
+  return P;
+}
+function secEditPreviewText(regs,text){
+  if(!text||!text.trim())return 'Each line: roll, name, father name, father phone, shift (Morning or Evening). Edit the lines, or paste them back from Excel.';
+  var P=secEditPlan(regs,text),parts=[];
+  var lab={name:'name',father:'father name',phone:'phone',shift:'shift'};
+  if(P.upd.length)parts.push(P.upd.length+' student'+(P.upd.length===1?'':'s')+' will be updated'+(P.upd.length<=3?' ('+P.upd.map(function(u){return u.roll+': '+u.ch.map(function(x){return lab[x]+' '+(u.cur[x]||'blank')+' → '+(u.nv[x]||'blank');}).join(', ');}).join('; ')+')':''));
+  var left=[];
+  if(P.same)left.push(P.same+' unchanged');
+  if(P.missing.length)left.push(P.missing.length+' not in this section ('+P.missing.slice(0,5).join(', ')+(P.missing.length>5?'…':'')+'; use Bulk add)');
+  if(P.dup)left.push(P.dup+' repeated');
+  var s=(parts.length?parts.join('; ')+'.':'No changes yet.')+(left.length?' '+left.join(', ')+'.':'');
+  if(P.bad.length)s+=' Fix first: '+P.bad.slice(0,3).join('; ')+(P.bad.length>3?' (and '+(P.bad.length-3)+' more)':'')+'.';
+  return s;
+}
+async function bulkEditStudentsInSection(head,sec,text,onProgress){
+  var regs=regsOf(head,sec);
+  if(!regs.length)return {updated:0,error:'No registers in this section.'};
+  var P=secEditPlan(regs,text);
+  if(P.bad.length)return {updated:0,error:P.bad.slice(0,3).join('; ')+(P.bad.length>3?' (and '+(P.bad.length-3)+' more)':'')+'.'};
+  if(!P.upd.length)return {updated:0,error:'Nothing to change: every line matches what is saved.'};
+  var updated=0,failed=[],prog=onProgress||function(){},now=new Date().toISOString();
+  for(var i=0;i<P.upd.length;i++){
+    var u=P.upd[i];
+    prog({done:i,total:P.upd.length,failed:failed.length,current:{kind:'upd',roll:u.roll,name:u.nv.name}});
+    var r=await sb.from('students').update({name:u.nv.name,father_name:u.nv.father||null,father_phone:u.nv.phone||null,shift:u.nv.shift,info_updated_by:ui.email,info_updated_at:now}).in('id',u.ids);
+    if(r.error){failed.push(u.roll+': '+(r.error.message||'failed'));continue;}
+    updated++;
+    regs.forEach(function(c){allOf(c).forEach(function(s){if(u.ids.indexOf(s.id)>=0){s.name=u.nv.name;s.father=u.nv.father;s.phone=u.nv.phone;s.shift=u.nv.shift;}});});
+  }
+  prog({done:P.upd.length,total:P.upd.length,failed:failed.length,current:null});
+  return {updated:updated,skipped:P.same+P.missing.length+P.dup,missing:P.missing.length,error:failed.join('; ')};
+}
+/* Saves every detail of one student (roll, name, father name, father phone, shift) on all registers of the section. */
+function editStudentInSection(head,sec,oldRoll,d){
   var regs=regsOf(head,sec);
   oldRoll=String(oldRoll).trim();
-  newRoll=String(newRoll).trim();
-  newName=String(newName||'').trim();
+  var newRoll=String(d.roll||'').trim(),newName=String(d.name||'').trim().replace(/\s+/g,' ');
+  var father=String(d.father||'').trim().replace(/\s+/g,' '),phone=String(d.phone||'').trim().replace(/\s+/g,' '),shift=d.shift==='Evening'?'Evening':'Morning';
   if(!newRoll)return 'Roll number cannot be empty.';
+  if(newName.length>100||father.length>100)return 'Names can be 100 characters at most.';
+  if(phone&&!/^\+?[0-9][0-9 -]{6,18}$/.test(phone))return 'Father phone should be digits only, for example 03001234567.';
   if(newRoll.toLowerCase()!==oldRoll.toLowerCase()){
     var clash=regs.some(function(c){
       return c.students.some(function(s){return s.roll.toLowerCase()===newRoll.toLowerCase();});
@@ -2251,8 +2684,8 @@ function editStudentInSection(head,sec,oldRoll,newRoll,newName){
     c.students.forEach(function(s){
       if(s.roll.toLowerCase()===oldRoll.toLowerCase()){
         s.roll=newRoll;
-        s.name=newName;
-        dbUpdateStudent(s);
+        s.name=newName;s.father=father;s.phone=phone;s.shift=shift;
+        dbUpdateStudent(s,true);
       }
     });
   });
@@ -2274,25 +2707,33 @@ async function assignTeachersToSection(head,sec,emails,from,subjects){
     var r=await sb.rpc('assign_teacher',{p_section:nm,p_email:em,p_from:t,p_subjects:subs});
     if(r.error)throw r.error;
   }
-  await loadAll();
+  await refreshAssignments();
+}
+/* After assigning or removing a teacher only the assignments changed: reload that one small table (one request)
+   instead of the whole database (classes, ~8,000 students, attendance, marks…), which took several seconds. */
+async function refreshAssignments(){
+  var rows=await fetchAll('class_teachers',['id']),by={};
+  rows.forEach(function(a){(by[a.class_id]||(by[a.class_id]=[])).push({id:a.id,email:a.teacher_email,from:a.from_day,to:a.to_day||null});});
+  Object.keys(S.classes).forEach(function(id){S.classes[id].assign=by[id]||[];});
 }
 async function removeTeacherFromSection(head,sec,email,subjects){
   var nm=(head+' · '+sec).slice(0,200);
   var subs=(subjects&&subjects.length)?subjects:null;
   var r=await sb.rpc('unassign_teacher',{p_section:nm,p_email:email.toLowerCase().trim(),p_subjects:subs});
   if(r.error)throw r.error;
-  await loadAll();
+  await refreshAssignments();
 }
 function viewSections(){
   var mgr=isMgr(),h=topbar('Sections',mgr?'Create, manage rosters and assign teachers':'Sections list',false),wait=loadingBody();
   if(wait)return h+wait;
   if(!mgr)return h+'<section class="empty"><p class="muted">Only managers can manage sections.</p></section>';
   var S_sec=ui.secM,all=allSections();
+  h+=shiftNote('sections');
   var headsSeen={},progOptions=[];
   activeClasses().forEach(function(c){var sp=splitName(c.name);if(sp.head&&!headsSeen[sp.head]){headsSeen[sp.head]=true;progOptions.push(sp.head);}});
   progOptions.sort();
 
-  var fYear=S_sec.filterYear||'First Year',fProg=S_sec.filterProg||'all';
+  var fYear=S_sec.filterYear==='Second Year'?'Second Year':'First Year',fProg=S_sec.filterProg||'all';
   var list=all.filter(function(s){
     if(fYear!=='All'&&s.head.indexOf(fYear)!==0)return false;
     if(fProg!=='all'&&s.head!==fProg)return false;
@@ -2300,7 +2741,7 @@ function viewSections(){
   });
 
   h+='<div class="stack">';
-  h+='<div class="seg" role="group" aria-label="Year">'+['First Year','Second Year','All'].map(function(y){
+  h+='<div class="seg" role="group" aria-label="Year">'+['First Year','Second Year'].map(function(y){
     return '<button data-act="secfilteryear" data-v="'+y+'" aria-pressed="'+(fYear===y)+'">'+y+'</button>';
   }).join('')+'</div>';
 
@@ -2344,7 +2785,7 @@ function viewSections(){
         '<div class="subtch-list">'+secSubjectTeachers(s.regs).map(function(x){
           return '<button type="button" class="subtch" data-act="subtch" data-cid="'+esc(x.cid)+'" aria-haspopup="dialog" title="Change the '+esc(x.subject)+' teacher">'+
             '<span class="subtch-sub">'+esc(x.subject)+'</span>'+
-            (x.teachers.length?x.teachers.map(function(em){return '<span class="chip blue">'+esc(teacherLabel(em))+'</span>';}).join('')
+            (x.teachers.length?x.teachers.map(function(em){return '<span class="chip blue">'+esc(teacherLabel(em))+'</span><span class="subtch-em">'+esc(em)+'</span>';}).join('')
               :'<span class="chip L">No teacher</span>')+'</button>';
         }).join('')+
         '</div>'+
@@ -2363,6 +2804,10 @@ function viewSectionDetail(){
   var regs=regsOf(head,sec);
   if(!regs.length){
     return topbar('Section not found','','sections')+'<div class="stack"><section class="empty"><p class="warn">This section has been deleted or archived.</p><div class="row"><button class="btn primary" data-act="nav" data-v="sections">Back to Sections</button></div></section></div>';
+  }
+  if(!regs.some(inShift)){
+    var other=SHIFT==='Evening'?'Morning':'Evening';
+    return topbar(sec,head,'sections')+'<div class="stack"><section class="empty"><h3>Not in the '+SHIFT.toLowerCase()+' shift</h3><p class="muted">'+esc(sec)+' has only '+other.toLowerCase()+' students.</p><div class="row"><button class="btn primary" data-act="shift" data-v="'+other+'">Switch to '+other+'</button><button class="btn" data-act="nav" data-v="sections">Back to Sections</button></div></section></div>';
   }
   var base=regs[0],students=base.students||[],tchs=sectionTeachers(head,sec);
   var h=topbar(sec,head,'sections');
@@ -2468,7 +2913,23 @@ function viewSectionDetail(){
     '<div class="row" style="gap:6px">'+
     (!S_sec.stAddOpen?'<button class="btn small primary icobtn" data-act="secstaddopen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v8M8 12h8"/></svg>Add student</button>':'')+
     (!S_sec.bulkOpen?'<button class="btn small" data-act="secbulkopen">Bulk add / Paste</button>':'')+
+    (!S_sec.beOpen&&students.length?'<button class="btn small" data-act="secbeopen">Bulk edit / Paste</button>':'')+
     '</div></div>';
+
+  if(S_sec.beOpen){
+    h+='<div class="card" style="margin-top:10px;background:var(--surface2)">'+
+      '<h3>Bulk edit students</h3>'+
+      '<p class="hint">One student per line: <b>roll, name, father name, father phone, shift</b>. The box starts with everyone in '+esc(sec)+(SHIFT?' ('+esc(shiftWord().toLowerCase())+')':'')+', separated by tabs, so you can copy it to Excel or Google Sheets, edit it there and paste it back. Students are matched by roll number; only what you change is saved, in all '+regs.length+' subject registers. To change a roll number, use <b>Edit</b> on that student.</p>'+
+      '<div class="row" style="gap:6px;margin-bottom:6px"><button class="btn small" data-act="secbecopy"'+(S_sec.bulkProg?' disabled':'')+'>Copy all</button><button class="btn small" data-act="secbereset"'+(S_sec.bulkProg?' disabled':'')+'>Start again from saved</button></div>'+
+      '<textarea class="field mono" id="secBeIn" rows="10" spellcheck="false" style="white-space:pre;overflow-x:auto"'+(S_sec.bulkProg?' disabled':'')+'>'+esc(S_sec.beText)+'</textarea>'+
+      (S_sec.bulkProg?secBulkProgHtml(S_sec.bulkProg):'<p class="hint" id="secBePreview">'+esc(secEditPreviewText(regs,S_sec.beText))+'</p>')+
+      (S_sec.beMsg?'<p class="hint warn" role="alert">'+esc(S_sec.beMsg)+'</p>':'')+
+      '<div class="row" style="margin-top:8px">'+
+        (S_sec.bulkProg?'<button class="btn primary small busy" disabled><span class="spin" aria-hidden="true"></span>Saving changes…</button>'
+          :'<button class="btn primary small" data-act="secbesave">Save changes</button><button class="btn small" data-act="secbecancel">Cancel</button>')+
+      '</div>'+
+      '</div>';
+  }
 
   if(S_sec.stAddOpen){
     h+='<div class="card" style="margin-top:10px;background:var(--surface2)">'+
@@ -2501,13 +2962,18 @@ function viewSectionDetail(){
   }else{
     var named=students.filter(function(s){return s.name;}).length;
     if(named<students.length)h+='<p class="hint">'+(named?(students.length-named)+' of '+students.length+' students have no name yet.':'No names saved for these students yet.')+' Click <b>Edit</b> to add a name, or use <b>Bulk add / Paste</b> with "roll, name" lines.</p>';
-    h+='<ul class="list"><li class="srow-edit sthead" aria-hidden="true"><span>Roll</span><span>Student name</span><span></span></li>'+students.map(function(st){
+    h+='<ul class="list"><li class="srow-edit sthead" aria-hidden="true"><span>Roll</span><span>Student · father · phone</span><span></span></li>'+students.map(function(st){
       var isEd=S_sec.editRoll===st.roll,armed=S_sec.armedRoll===st.roll;
       if(isEd){
-        return '<li class="srow-edit stedit">'+
-          '<label class="lbl">Roll<input class="r field mono" id="secEditRollVal" value="'+esc(S_sec.editRollVal)+'" placeholder="Roll"></label>'+
-          '<label class="lbl">Student name<input class="field" id="secEditNameVal" value="'+esc(S_sec.editNameVal)+'" placeholder="Type the student name" dir="auto" maxlength="200"></label>'+
-          '<span class="row" style="gap:4px;align-self:end"><button class="btn small primary" data-act="secsteditsave">Save</button><button class="btn small" data-act="secsteditcancel">Cancel</button></span>'+
+        var shv=S_sec.editShift==='Evening'?'Evening':'Morning';
+        return '<li class="stfull"><h3 style="margin:0 0 8px">Edit roll '+esc(st.roll)+'</h3>'+
+          '<div class="row"><label class="lbl" style="flex:0 1 120px">Roll<input class="field mono" id="secEditRollVal" value="'+esc(S_sec.editRollVal)+'" placeholder="Roll" autocomplete="off"></label>'+
+          '<label class="lbl" style="flex:2;min-width:180px">Student name<input class="field" id="secEditNameVal" value="'+esc(S_sec.editNameVal)+'" placeholder="Type the student name" dir="auto" maxlength="100" autocomplete="off"></label></div>'+
+          '<div class="row"><label class="lbl" style="flex:2;min-width:180px">Father name<input class="field" id="secEditFather" value="'+esc(S_sec.editFather||'')+'" dir="auto" maxlength="100" autocomplete="off"></label>'+
+          '<label class="lbl" style="flex:1;min-width:150px">Father phone<input class="field mono" id="secEditPhone" type="tel" inputmode="tel" maxlength="20" value="'+esc(S_sec.editPhone||'')+'" placeholder="03001234567" autocomplete="off"></label>'+
+          '<label class="lbl" style="flex:0 1 140px">Shift<select class="field" id="secEditShift"><option'+(shv==='Morning'?' selected':'')+'>Morning</option><option'+(shv==='Evening'?' selected':'')+'>Evening</option></select></label></div>'+
+          '<p class="hint" style="margin:0 0 8px">Saved for this student in all '+regs.length+' subject registers of '+esc(sec)+'.</p>'+
+          '<div class="row" style="gap:4px"><button class="btn small primary" data-act="secsteditsave">Save</button><button class="btn small" data-act="secsteditcancel">Cancel</button></div>'+
           '</li>';
       }
       if(armed){
@@ -2517,7 +2983,8 @@ function viewSectionDetail(){
           '<button class="btn small" data-act="secstrmcancel">Cancel</button></span>'+
           '</li>';
       }
-      return '<li class="srow-edit"><span class="roll">'+esc(st.roll)+'</span>'+(st.name?'<span class="sname" dir="auto">'+esc(st.name)+'</span>':'<span class="muted">No name</span>')+
+      var more=[st.father?'S/o '+st.father:'',st.phone||'',st.shift==='Evening'?'Evening shift':''].filter(Boolean).join(' · ');
+      return '<li class="srow-edit"><span class="roll">'+esc(st.roll)+'</span><span>'+(st.name?'<span class="sname" dir="auto">'+esc(st.name)+'</span>':'<span class="muted">No name</span>')+(more?'<br><span class="hint" dir="auto">'+esc(more)+'</span>':'')+'</span>'+
         '<span class="row" style="gap:4px"><button class="btn small" data-act="secstedit" data-r="'+esc(st.roll)+'">Edit</button>'+
         '<button class="btn small danger" data-act="secstrm" data-r="'+esc(st.roll)+'">Remove</button></span>'+
         '</li>';
@@ -2624,6 +3091,24 @@ function loginFields(prefix,email,pass){
   return '<div class="row"><label class="lbl" style="flex:2;min-width:200px">College email<input class="field" id="'+prefix+'Email" type="email" inputmode="email" autocapitalize="off" value="'+esc(email||'')+'" placeholder="name@'+esc(DOMAIN)+'"></label>'+
     '<label class="lbl" style="flex:1;min-width:120px">Password<input class="field mono" id="'+prefix+'Pass" value="'+esc(pass==null?'123456':pass)+'" autocomplete="off"></label></div>';
 }
+/* Registrar / super admin change a teacher's username (email) and/or password. A new email also moves their registers. */
+async function changeTeacherLogin(id){
+  var CL=ui.tp.cl;if(!CL||CL.id!==id||CL.busy)return;
+  var x=tById(id),em=String(CL.email||'').trim().toLowerCase(),pw=String(CL.pass||''),sfx='@'+DOMAIN;
+  CL.msg='';
+  if(em.slice(-sfx.length)!==sfx||em.length<sfx.length+2){CL.msg='Enter a full @'+DOMAIN+' email address.';return render();}
+  if(pw&&pw.length<6){CL.msg='The password must be at least 6 characters.';return render();}
+  var same=x&&String(x.email||'').toLowerCase()===em;
+  if(same&&!pw){CL.msg='Change the username or enter a new password.';return render();}
+  CL.busy=true;render();
+  var r=await sb.rpc('change_teacher_login',{p_id:id,p_email:em,p_password:pw});
+  CL.busy=false;
+  if(r.error){CL.msg=r.error.message||'Could not change the login.';return render();}
+  ui.tp.cl=null;
+  toast((same?'Password changed':'Username changed to '+em+(pw?' and password changed':''))+' for '+(x?tName({name:x.name,email:em}):'the teacher')+'.');
+  if(!same){if(x)x.email=em;try{await refreshAssignments();}catch(e){}lastLoad=0;}
+  render();
+}
 /* Give a listed teacher an email; the database also creates their login (or links an existing one). */
 async function setTeacherLogin(id,email,pass){
   var em=String(email||'').trim().toLowerCase(),sfx='@'+DOMAIN;
@@ -2655,15 +3140,14 @@ function viewTeacherPage(){
     '<p class="hint">Without an email the teacher is only added to the list. You can give them a login later, or when you assign them a register.</p>'+
     (P.msg?'<p class="hint warn" role="alert">'+esc(P.msg)+'</p>':'')+
     '<div class="row"><button class="btn primary" data-act="tpadd"'+(P.busy?' disabled':'')+'>'+(P.busy?'Adding…':'Add teacher')+'</button></div></section>';
-  var nOn=all.filter(function(r){return r.regs.length;}).length,nNo=all.filter(function(r){return !r.email;}).length,show=P.show||'all',q=(P.q||'').trim();
+  var nOn=all.filter(function(r){return r.regs.length;}).length,nNo=all.filter(function(r){return !r.email;}).length,q=(P.q||'').trim();
   h+='<section><h2 style="margin-bottom:6px">All teachers <span class="muted mono" style="font-weight:400;font-size:15px">'+all.length+'</span></h2>'+
     '<p class="legend"><span class="chip P">'+nOn+' assigned</span> <span class="chip L">'+(all.length-nOn)+' not assigned</span> <span class="chip">'+nNo+' without login</span></p>'+
-    '<div class="row" style="margin-bottom:10px"><input class="field" id="tpQ" type="search" style="flex:2;min-width:200px" value="'+esc(P.q||'')+'" placeholder="Search name, department or email" autocomplete="off">'+
-    '<div class="seg nowrap" role="group" aria-label="Show" style="flex:1 1 320px">'+[['all','All'],['on','Assigned'],['off','Not assigned']].map(function(o){return '<button data-act="tpshow" data-v="'+o[0]+'" aria-pressed="'+(show===o[0])+'">'+o[1]+'</button>';}).join('')+'</div></div>';
-  var rows=all.filter(function(r){return tMatch(r,q)&&(show==='all'||(show==='on')===(r.regs.length>0));});
+    '<div class="row" style="margin-bottom:10px"><input class="field" id="tpQ" type="search" style="flex:1;min-width:200px" value="'+esc(P.q||'')+'" placeholder="Search name, department or email" autocomplete="off"></div>';
+  var rows=all.filter(function(r){return tMatch(r,q);}); /* always every teacher; the search box narrows it */
   if(!rows.length){h+='<p class="muted">'+(all.length?'No teachers match.':'No teachers yet.')+'</p>';return h+'</section></div>';}
   var groups={};rows.forEach(function(r){(groups[r.dept||'Other']||(groups[r.dept||'Other']=[])).push(r);});
-  var dOpen=P.dopen||{},forceAll=!!q||show!=='all';
+  var dOpen=P.dopen||{},forceAll=!!q;
   h+=Object.keys(groups).sort().map(function(d){
     var rs=groups[d],on=rs.filter(function(r){return r.regs.length;}).length,open=forceAll||dOpen[d]||rs.some(function(r){return r.key===P.open;});
     var s='<div class="card dgroup'+(open?'':' closed')+'"><button class="tog" data-act="tpdept" data-d="'+esc(d)+'" aria-expanded="'+open+'"><span class="chev" aria-hidden="true"></span><span><h3>'+esc(d)+'</h3><span class="hint">'+rs.length+' teacher'+(rs.length===1?'':'s')+' · '+teachChip(on,rs.length).replace('with a teacher','assigned')+'</span></span></button>';
@@ -2683,7 +3167,9 @@ function teacherRow(r,edit,regs){
   if(edit&&r.id){
     var E=P.edit&&P.edit.id===r.id?P.edit:null;
     if(!E)s+='<div class="row"><button class="btn small" data-act="teedit" data-id="'+esc(r.id)+'">Edit details</button></div>';
-    else s+='<div class="assignbox"><h3>Edit details</h3><div class="row"><label class="lbl" style="flex:2;min-width:180px">Name<input class="field" id="teName" value="'+esc(E.name)+'"></label><label class="lbl" style="flex:1;min-width:160px">Department<input class="field" id="teDept" value="'+esc(E.dept)+'" list="deptList"></label></div>'+
+    else s+='<div class="assignbox"><h3>Edit details</h3>'+
+      (r.email?'<div class="row"><label class="lbl" style="flex:1;min-width:200px">Username<input class="field mono" id="teUser" value="'+esc(r.email)+'" readonly aria-readonly="true" tabindex="-1" style="background:var(--surface2);color:var(--muted);cursor:default"></label></div>':'')+
+      '<div class="row"><label class="lbl" style="flex:2;min-width:180px">Name<input class="field" id="teName" value="'+esc(E.name)+'"></label><label class="lbl" style="flex:1;min-width:160px">Department<input class="field" id="teDept" value="'+esc(E.dept)+'" list="deptList"></label></div>'+
       '<div class="row"><label class="lbl" style="flex:1;min-width:160px">Designation'+desSelect('teDes',E.des)+'</label><label class="lbl" style="flex:1;min-width:120px">Qualification<input class="field" id="teQual" value="'+esc(E.qual)+'" list="qualList"></label></div>'+teacherDatalists()+
       (P.emsg?'<p class="hint warn" role="alert">'+esc(P.emsg)+'</p>':'')+
       '<div class="row"><button class="btn primary small" data-act="tesave" data-id="'+esc(r.id)+'"'+(P.busy?' disabled':'')+'>Save</button><button class="btn small" data-act="tecancel">Cancel</button></div></div>';
@@ -2692,6 +3178,15 @@ function teacherRow(r,edit,regs){
     s+='<div class="assignbox"><h3>Create a login</h3><p class="hint">'+esc(tName(r))+' needs a college email to sign in and to be assigned registers.</p>'+loginFields('tl',P.lEmail,P.lPass)+
       (P.lmsg?'<p class="hint warn" role="alert">'+esc(P.lmsg)+'</p>':'')+
       '<div class="row"><button class="btn primary small" data-act="tplogin" data-id="'+esc(r.id)+'"'+(P.busy?' disabled':'')+'>'+(P.busy?'Creating…':'Create login')+'</button></div></div>';
+  }
+  if(edit&&r.email&&r.id){
+    var CL=P.cl&&P.cl.id===r.id?P.cl:null;
+    if(!CL)s+='<div class="row"><button class="btn small" data-act="clopen" data-id="'+esc(r.id)+'">Change username or password</button></div>';
+    else s+='<div class="assignbox"><h3>Change username or password</h3><p class="hint">'+esc(tName(r))+' signs in as <b>'+esc(r.email)+'</b>. Change either one, or both.</p>'+
+      '<div class="row"><label class="lbl" style="flex:2;min-width:200px">Username (college email)<input class="field" id="clEmail" type="email" inputmode="email" autocapitalize="off" value="'+esc(CL.email)+'" placeholder="name@'+esc(DOMAIN)+'"></label>'+
+      '<label class="lbl" style="flex:1;min-width:120px">New password<input class="field mono" id="clPass" value="'+esc(CL.pass)+'" autocomplete="off" placeholder="Leave empty to keep"></label></div>'+
+      (CL.msg?'<p class="hint warn" role="alert">'+esc(CL.msg)+'</p>':'')+
+      '<div class="row"><button class="btn primary small" data-act="clsave" data-id="'+esc(r.id)+'"'+(CL.busy?' disabled':'')+'>'+(CL.busy?'Saving…':'Save login')+'</button><button class="btn small" data-act="clcancel">Cancel</button></div></div>';
   }
   if(edit&&r.email)s+='<p class="hint">To give '+esc(tName(r))+' a subject, open <button type="button" class="linkbtn" data-act="nav" data-v="sections">Sections</button> and click the subject on the section card.</p>';
   if(edit&&r.id)s+='<div class="row"><button class="btn small danger'+(P.armed===r.key?' armed':'')+'" data-act="tpremove" data-k="'+esc(r.key)+'">'+(P.armed===r.key?'Tap again to remove':'Remove from list')+'</button></div>';
@@ -2800,13 +3295,24 @@ function defaultSubjects(prog,year){
 function viewClass(){
   var c=cls();if(!c){ui.view='home';return viewHome();}
   var h=topbar(c.name,c.subject||(c.students.length+' students'),true);
-  var tabs=isMgr()?['mark','report','students','teachers']:['mark','report'];
-  h+='<nav class="seg" aria-label="Class sections" style="margin-bottom:16px">'+tabs.map(function(t){return '<button data-act="tab" data-tab="'+t+'" aria-pressed="'+(ui.tab===t)+'">'+{mark:'Daily',report:'Monthly',students:'Students',teachers:'Teachers'}[t]+'</button>';}).join('')+'</nav>';
-  if(!isMgr()&&(ui.tab==='students'||ui.tab==='teachers'))ui.tab='mark';
-  if(ui.tab==='mark')return h+viewMark(c);
+  /* Attendance is entered as monthly totals: the old Daily tab (viewMark) is no longer offered.
+     Monthly is shown only while attendance is on (and, for teachers, not hidden from them). */
+  var att=!attHidden(),tabs=isMgr()?(att?['report','students','teachers']:['students','teachers']):(att?['report']:[]);
+  if(tabs.indexOf(ui.tab)<0)ui.tab=tabs[0]||'';
+  if(!tabs.length)return h+classRoster(c);
+  if(tabs.length>1)h+='<nav class="seg" aria-label="Class sections" style="margin-bottom:16px">'+tabs.map(function(t){return '<button data-act="tab" data-tab="'+t+'" aria-pressed="'+(ui.tab===t)+'">'+{report:'Monthly',students:'Students',teachers:'Teachers'}[t]+'</button>';}).join('')+'</nav>';
   if(ui.tab==='report')return h+regMonthsView(c);
   if(ui.tab==='teachers')return h+viewTeachers(c);
   return h+viewStudents(c);
+}
+/* Teacher's class page when attendance is off: just the students in this subject, read-only. */
+function classRoster(c){
+  var n=c.students.length;
+  if(!n)return '<section class="empty"><h2>No students yet</h2><p class="muted">The registrar adds students to this section.</p></section>';
+  return '<section class="card"><h3 style="margin:0 0 4px">Students</h3><p class="hint" style="margin:0 0 10px">'+n+' student'+(n===1?'':'s')+' in '+esc(c.subject||'this subject')+'.</p>'+
+    '<div class="tbl-wrap"><table class="marks"><thead><tr><th>Roll</th><th>Student</th><th>Father name</th></tr></thead><tbody>'+c.students.map(function(s){
+      return '<tr><td class="mono">'+esc(s.roll)+'</td><td class="nm" dir="auto">'+esc(s.name||'–')+'</td><td dir="auto">'+esc(s.father||'–')+'</td></tr>';
+    }).join('')+'</tbody></table></div></section>';
 }
 function viewMark(c){
   var m=dayOf(c.id,ui.date),k=dayCounts(c,ui.date),isToday=ui.date===todayISO(),ro=!canEdit(c,ui.date),mode=ro?'view':ui.mode;
@@ -3149,25 +3655,50 @@ function viewManage(){
 
 /* Demo mode (super admin): shows or stores away the test marks saved as dummy-test. */
 function demoCard(){
-  if(!ui.admin||!ui.admin.super)return '';
+  if(!isMgr())return '';
   var on=!!S.demo,busy=!!ui.demoBusy;
   return '<section class="card demo-card"><div class="row" style="justify-content:space-between;align-items:center;gap:16px">'+
     '<div style="flex:1;min-width:220px"><h3 style="margin:0 0 4px">Demo data</h3><p class="hint" style="margin:0">'+(on?
-      '<b>On.</b> Test exam marks are shown in marks pages and reports for everyone, and a DEMO badge appears next to the app name.':
-      '<b>Off.</b> Test exam marks are stored away. Everyone sees real marks only.')+'</p>'+
-    (ui.demoMsg?'<p class="hint warn" role="status" style="margin:6px 0 0">'+esc(ui.demoMsg)+'</p>':'')+'</div>'+
+      '<b>On.</b> Test exam marks and test attendance are shown in marks pages, attendance and reports for everyone, and a DEMO badge appears next to the app name.':
+      '<b>Off.</b> Test exam marks and test attendance are stored away. Everyone sees real data only.')+'</p>'+
+    (ui.demoMsg?'<p class="hint warn" role="status" style="margin:6px 0 0">'+esc(ui.demoMsg)+'</p>':'')+
+    (ui.demoProg?'<div id="demoProg">'+demoProgHtml(ui.demoProg)+'</div>':'')+'</div>'+
     '<button type="button" class="switch" role="switch" aria-checked="'+on+'" aria-label="Demo data" data-act="demotoggle"'+(busy?' disabled':'')+'><span class="switch-knob"></span><span class="switch-txt">'+(busy?'…':on?'On':'Off')+'</span></button>'+
     '</div></section>';
 }
-function setDemo(on){
-  if(ui.demoBusy)return;ui.demoBusy=true;ui.demoMsg='';render();
-  sb.rpc('set_demo_mode',{p_on:on}).then(function(r){
-    ui.demoBusy=false;
-    if(r.error){console.error(r.error);ui.demoMsg=/set_demo_mode|PGRST202/.test((r.error.code||'')+' '+(r.error.message||''))?'Demo mode is not set up yet. Run demo-mode.sql in Supabase first.':(r.error.message||'Could not switch demo mode. Try again.');render();return;}
-    var n=r.data&&r.data.rows||0;
-    toast(on?'Demo data is on. '+n+' test mark sheet'+(n===1?'':'s')+' restored.':'Demo data is off. '+n+' test mark sheet'+(n===1?'':'s')+' stored away.');
-    startLoad();
-  },function(e){console.error(e);ui.demoBusy=false;ui.demoMsg='Could not switch demo mode. Check your connection.';render();});
+/* Progress while switching: step 1 moves the test rows on the server (one call, 0–25%);
+   step 2 reloads everything page by page (25–100%), keeping the current page on screen meanwhile. */
+function demoProgHtml(p){
+  var pct=Math.max(0,Math.min(100,Math.round(p.pct||0)));
+  return '<div style="margin-top:10px"><div class="bar" role="progressbar" aria-label="Switching demo data" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+pct+'"><i class="P" style="width:'+pct+'%;transition:width .3s"></i></div>'+
+    '<p class="hint" aria-live="polite" style="margin:6px 0 0">'+esc(p.text||'')+' <span class="mono">'+pct+'%</span></p></div>';
+}
+function demoProgSet(pct,text){
+  ui.demoProg={pct:pct,text:text};
+  /* Update the bar in place when the card is on screen; a full render otherwise. */
+  var el=document.getElementById('demoProg');
+  if(el)el.innerHTML=demoProgHtml(ui.demoProg);else render();
+}
+async function setDemo(on){
+  if(ui.demoBusy)return;ui.demoBusy=true;ui.demoMsg='';ui.demoProg={pct:3,text:on?'Restoring test marks and attendance…':'Storing test marks and attendance away…'};render();
+  var r;
+  try{r=await sb.rpc('set_demo_mode',{p_on:on});}
+  catch(e){console.error(e);ui.demoBusy=false;ui.demoProg=null;ui.demoMsg='Could not switch demo mode. Check your connection.';render();return;}
+  if(r.error){console.error(r.error);ui.demoBusy=false;ui.demoProg=null;ui.demoMsg=/set_demo_mode|PGRST202/.test((r.error.code||'')+' '+(r.error.message||''))?'Demo mode is not set up yet. Run demo-mode.sql in Supabase first.':(r.error.message||'Could not switch demo mode. Try again.');render();return;}
+  var n=r.data&&r.data.rows||0,a=r.data&&r.data.attendance_rows||0;
+  var what=n+' test mark sheet'+(n===1?'':'s')+' and '+a+' test attendance register'+(a===1?'':'s');
+  /* Expected pages: 11 tables (one page each, students one per 1,000 rows) + 2 small queries. */
+  var nStu=0;Object.keys(S.classes||{}).forEach(function(k){nStu+=S.classes[k].students.length;});
+  var expect=13+Math.floor(nStu/1000),got=0;
+  demoProgSet(25,(on?'Restored ':'Stored away ')+what+'. Reloading data…');
+  try{
+    await loadAll(false,function(){got++;demoProgSet(25+75*Math.min(1,got/expect),'Reloading data… '+Math.min(got,expect)+' of '+expect+' parts');});
+    demoProgSet(100,'Done.');
+    toast(on?'Demo data is on. '+what+' restored.':'Demo data is off. '+what+' stored away.');
+  }catch(e){
+    console.error(e);ui.demoMsg='Demo data was switched, but reloading failed. Refresh the page.';
+  }
+  ui.demoBusy=false;ui.demoProg=null;render();
 }
 function body(){
   if(ui.auth==='loading')return '<main class="signin"><p class="muted">Opening…</p></main>';
@@ -3175,7 +3706,7 @@ function body(){
   return viewNav()+'<main class="main">'+viewMain()+'</main>';
 }
 function viewMain(){
-  if(attHidden()&&(ui.view==='att'||ui.view==='attmonth'||ui.view==='attentry')){ui.view='home';ui.ae=null;}
+  if(attHidden()&&(ui.view==='att'||ui.view==='attmonth'||ui.view==='attentry'||ui.view==='attreport'||(attOff()&&(ui.view==='admin'||ui.view==='adminclass')))){ui.view='home';ui.ae=null;}
   if(ui.view==='exams')return viewExams();
   if(ui.view==='exam')return viewExam();
   if(ui.view==='examentry')return viewExamEntry();
@@ -3189,6 +3720,7 @@ function viewMain(){
   if(ui.view==='admin')return viewAdmin();
   if(ui.view==='adminclass')return viewAdminClass();
   if(ui.view==='manage')return viewManage();
+  if(ui.view==='settings')return viewSettings();
   if(ui.view==='new')return viewNew();
   if(ui.view==='newsec')return viewNewSections();
   if(ui.view==='class')return viewClass();
@@ -3197,7 +3729,34 @@ function viewMain(){
   if(ui.view==='sectiondetail')return viewSectionDetail();
   if(ui.view==='teachers')return viewTeacherPage();
   if(ui.view==='assign')return viewQuickAssign();
+  if(ui.view==='password')return viewPassword();
   return viewHome();
+}
+/* Every user changes their own password; the current one is checked by the database. */
+function viewPassword(){
+  var P=ui.pw||(ui.pw={cur:'',n1:'',n2:'',msg:'',busy:false});
+  return topbar('Change password','Signed in as '+ui.email,'home')+
+    '<form class="card" id="pwForm" autocomplete="on" style="max-width:420px">'+
+    '<input type="email" autocomplete="username" value="'+esc(ui.email)+'" hidden readonly>'+
+    '<label class="lbl">Current password<input class="field" id="pwCur" type="password" autocomplete="current-password" value="'+esc(P.cur)+'" required></label>'+
+    '<label class="lbl">New password<input class="field" id="pwNew1" type="password" autocomplete="new-password" minlength="6" value="'+esc(P.n1)+'" required></label>'+
+    '<label class="lbl">Type the new password again<input class="field" id="pwNew2" type="password" autocomplete="new-password" minlength="6" value="'+esc(P.n2)+'" required></label>'+
+    '<p class="hint">At least 6 characters.</p>'+
+    (P.msg?'<p class="hint warn" role="alert">'+esc(P.msg)+'</p>':'')+
+    '<div class="row"><button class="btn primary" type="submit"'+(P.busy?' disabled':'')+'>'+(P.busy?'Saving…':'Change password')+'</button><button class="btn" type="button" data-act="home">Cancel</button></div></form>';
+}
+async function changeMyPassword(){
+  var P=ui.pw;if(!P||P.busy)return;
+  P.msg='';
+  if(!P.cur){P.msg='Enter your current password.';return render();}
+  if(String(P.n1).length<6){P.msg='The new password must be at least 6 characters.';return render();}
+  if(P.n1!==P.n2){P.msg='The two new passwords do not match.';return render();}
+  if(P.n1===P.cur){P.msg='The new password is the same as the current one.';return render();}
+  P.busy=true;render();
+  var r=await sb.rpc('change_my_password',{p_current:P.cur,p_new:P.n1});
+  P.busy=false;
+  if(r.error){P.msg=r.error.message||'Could not change the password.';P.cur='';return render();}
+  ui.pw=null;toast('Password changed. Use the new password next time you sign in.');goNav('home',true);
 }
 /* Date fields show and accept dd-mm-yyyy whatever the browser's locale. The native date input stays (hidden) for its
    calendar and keeps holding the ISO value, so existing handlers keep reading t.value as yyyy-mm-dd. */
@@ -3271,6 +3830,7 @@ function enhanceCombos(root){
   });
 }
 function render(){
+  wrapAll();SHIFT_GEN++; /* new or reloaded classes get the shift view; edits to a student's shift show at once */
   var ae=document.activeElement,fid=ae&&ae.id?ae.id:null,ss=null,se=null;
   try{if(fid&&ae.selectionStart!=null){ss=ae.selectionStart;se=ae.selectionEnd;}}catch(e){}
   var key=ui.auth+'|'+ui.view+'|'+ui.cid+'|'+ui.tab,sy=window.scrollY;
@@ -3285,7 +3845,7 @@ function render(){
 /* ---------- URLs: every menu item has its own address, e.g. /#/exams. Pages opened from a menu
    item (a class, an exam) keep that item's address. Back/forward move between menu items. ---------- */
 var ROUTES={home:'',att:'attendance',exams:'exams',notifs:'notifications',exreport:'exam-report',attreport:'attendance-report',
-  classes:'classes',sections:'sections',teachers:'teachers',assign:'assign',admin:'reports',manage:'admins'};
+  classes:'classes',sections:'sections',teachers:'teachers',assign:'assign',admin:'reports',manage:'admins',settings:'settings',password:'password'};
 function routeFromUrl(){
   var h=location.hash;if(!/^#\//.test(h))return null; /* leave sign-in hashes (#access_token=…) alone */
   var slug=h.slice(2).replace(/\/+$/,'').toLowerCase();
@@ -3303,13 +3863,15 @@ function syncUrl(push){
 }
 function goNav(nv,push){
   if(!(nv in ROUTES))nv='home';
-  if(!navItems().some(function(n){return n.v===nv;}))nv='home'; /* not on this user's menu */
+  if(nv!=='password'&&!navItems().some(function(n){return n.v===nv;}))nv='home'; /* not on this user's menu (everyone may change their password) */
+  if(nv==='password')ui.pw={cur:'',n1:'',n2:'',msg:'',busy:false};
   ui.confirm=null;ui.ce=null;ui.cdel='';ui.as=null;ui.ns=null;ui.ta=null;ui.cid=null;ui.admC=null;
   if(nv==='home'||nv==='classes'||nv==='teachers')ui.lastTop=nv;
   if(nv==='notifs')openNotifs();
   ui.view=nv;window.scrollTo(0,0);
   if(push)syncUrl(true);
   render();
+  quietRefresh(20000); /* opening a menu item shows what others have saved since */
   if(nv==='manage'){ui.adm.msg='';loadAdmins();}
   if(nv==='teachers'){ui.tp.list=null;ui.asg.msg='';loadTeachers();}
 }
@@ -3405,9 +3967,8 @@ document.addEventListener('click',async function(e){
     case 'nscancel':ui.ns=null;render();break;
     case 'nsdo':createSection();break;
     case 'cdel':if(isMgr())deleteGroup(t.getAttribute('data-k'));break;
-    case 'tpopen':{var te=t.getAttribute('data-k');ui.tp.open=ui.tp.open===te?'':te;ui.tp.edit=null;ui.tp.cid='';ui.tp.armed='';ui.tp.lmsg='';ui.tp.lEmail='';ui.tp.lPass='123456';ui.asg.msg='';render();break;}
+    case 'tpopen':{var te=t.getAttribute('data-k');ui.tp.open=ui.tp.open===te?'':te;ui.tp.edit=null;ui.tp.cl=null;ui.tp.cid='';ui.tp.armed='';ui.tp.lmsg='';ui.tp.lEmail='';ui.tp.lPass='123456';ui.asg.msg='';render();break;}
     case 'tpdept':{var dd=t.getAttribute('data-d');ui.tp.dopen=ui.tp.dopen||{};ui.tp.dopen[dd]=t.getAttribute('aria-expanded')!=='true';render();break;}
-    case 'tpshow':ui.tp.show=t.getAttribute('data-v');render();break;
     case 'tplogin':{var lid=t.getAttribute('data-id');ui.tp.busy=true;ui.tp.lmsg='';render();
       setTeacherLogin(lid,ui.tp.lEmail,ui.tp.lPass==null?'123456':ui.tp.lPass).then(function(res){ui.tp.busy=false;var x=tById(lid);toast(res==='created'?'Login created for '+(x?x.name:'teacher')+'.':'Linked to their existing login.');render();},function(e){ui.tp.busy=false;ui.tp.lmsg=e.message;render();});break;}
     case 'tpadd':addTeacher();break;
@@ -3415,7 +3976,7 @@ document.addEventListener('click',async function(e){
       /* Clicking a teacher opens them with the edit form ready; clicking the same one again closes it. */
       var ck=t.getAttribute('data-k'),cid2=t.getAttribute('data-id'),cx=cid2?tById(cid2):null;
       if(ui.tp.open===ck&&(!cx||(ui.tp.edit&&ui.tp.edit.id===cx.id))){ui.tp.open='';ui.tp.edit=null;ui.tp.emsg='';render();break;}
-      ui.tp.open=ck;ui.tp.cid='';ui.tp.armed='';ui.tp.lmsg='';ui.tp.lEmail='';ui.tp.lPass='123456';ui.asg.msg='';ui.tp.emsg='';
+      ui.tp.open=ck;ui.tp.cl=null;ui.tp.cid='';ui.tp.armed='';ui.tp.lmsg='';ui.tp.lEmail='';ui.tp.lPass='123456';ui.asg.msg='';ui.tp.emsg='';
       ui.tp.edit=cx?{id:cx.id,name:cx.name||'',dept:cx.department||'',des:normDes(cx.designation),qual:cx.qualification||''}:null;
       render();
       var ten=document.getElementById('teName');if(ten){ten.focus();ten.select();ten.scrollIntoView({block:'center',behavior:'smooth'});}
@@ -3423,6 +3984,9 @@ document.addEventListener('click',async function(e){
     case 'teedit':{var ex=tById(t.getAttribute('data-id'));if(ex){ui.tp.edit={id:ex.id,name:ex.name||'',dept:ex.department||'',des:normDes(ex.designation),qual:ex.qualification||''};ui.tp.emsg='';render();}break;}
     case 'tesave':saveTeacherEdit(t.getAttribute('data-id'));break;
     case 'tecancel':ui.tp.edit=null;ui.tp.emsg='';render();break;
+    case 'clopen':{var clx=tById(t.getAttribute('data-id'));if(clx&&isMgr()){ui.tp.cl={id:clx.id,email:clx.email||'',pass:'',msg:'',busy:false};render();var cle=document.getElementById('clEmail');if(cle)cle.focus();}break;}
+    case 'clcancel':ui.tp.cl=null;render();break;
+    case 'clsave':changeTeacherLogin(t.getAttribute('data-id'));break;
     case 'tpaddopen':ui.tp.addOpen=true;ui.tp.msg='';render();var tn=document.getElementById('tpName');if(tn)tn.focus();break;
     case 'tpaddclose':ui.tp.addOpen=false;ui.tp.msg='';render();break;
     case 'tpremove':{var tr=t.getAttribute('data-k');
@@ -3457,25 +4021,35 @@ document.addEventListener('click',async function(e){
     case 'attmonth':ui.am=t.getAttribute('data-m');ui.view='attmonth';ui.cid=null;window.scrollTo(0,0);render();break;
     case 'attmtog':toggleMonthOpen(t.getAttribute('data-m'));break;
     case 'atthide':setAttHidden(t.getAttribute('data-v')==='1');break;
+    case 'attshow':setAttHidden(!S.attHidden);break;
+    case 'attoff':setAttOff(!attOff());break;
+    case 'marklock':setMarksLock(!marksLocked());break;
+    case 'theme':setTheme(t.getAttribute('data-v'));break;
+    case 'shift':setShift(t.getAttribute('data-v'));break;
     case 'exadd':addExam();break;
     case 'extog':toggleExam(t.getAttribute('data-id'));break;
     case 'exdel':{if(!isMgr())break;var xd=t.getAttribute('data-id');ui.exf=ui.exf||{name:'',open:true,del:''};if(ui.exf.del===xd)deleteExam(xd);else{ui.exf.del=xd;render();}break;}
     case 'exopen':ui.ex=t.getAttribute('data-id');ui.view='exam';ui.cid=null;window.scrollTo(0,0);render();break;
     case 'exback':ui.view='exams';render();break;
     case 'exmode':ui.exMode=t.getAttribute('data-v');render();break;
-    case 'exxl':if(ui.admin)exportExam(t.getAttribute('data-id'));break;
+    case 'exxl':exportExam(t.getAttribute('data-id'));break; /* teachers get only their own sections and subjects (classList) */
     case 'exrep':if(!ui.admin)break;ui.erEx=t.getAttribute('data-id');ui.view='exreport';ui.cid=null;window.scrollTo(0,0);render();break;
     case 'erstep':erStep(+t.getAttribute('data-v'));break;
     case 'ergo':erGo();break;
     case 'argo':arGo();break;
     case 'arstep':arStep(+t.getAttribute('data-v'));break;
     case 'aryear':if(ui.ar){ui.ar.year=t.getAttribute('data-v');if(ui.ar.roll)ui.ar.roll=String(ui.ar.q||'').trim();ui.ar.m='all';render();}break;
-    case 'demotoggle':if(ui.admin&&ui.admin.super)setDemo(!S.demo);break;
+    case 'demotoggle':if(isMgr())setDemo(!S.demo);break;
     case 'erex':ui.erEx=t.getAttribute('data-v');render();break;
     case 'eryear':if(ui.er){ui.er.year=t.getAttribute('data-v');if(ui.er.roll)ui.er.roll=String(ui.er.q||'').trim();render();}break;
     case 'erprint':window.print();break;
     case 'eeopen':startExamEntry(t.getAttribute('data-cid'),ui.ex);break;
     case 'eesave':saveExamEntry();break;
+    case 'mcrform':{ui.mcrf={key:t.getAttribute('data-cid')+'|'+t.getAttribute('data-eid'),reason:'',msg:'',busy:false};render();var mta=document.getElementById('mcrReason');if(mta)mta.focus();break;}
+    case 'mcrformx':ui.mcrf=null;render();break;
+    case 'mcrsend':mcrSend(t.getAttribute('data-cid'),t.getAttribute('data-eid'));break;
+    case 'mcrok':mcrDecide(t.getAttribute('data-id'),true);break;
+    case 'mcrno':mcrDecide(t.getAttribute('data-id'),false);break;
     case 'notifopen':{var nex=t.getAttribute('data-eid');ui.ex=nex;startExamEntry(t.getAttribute('data-cid'),nex);break;}
     case 'expass':{var pe=examById(t.getAttribute('data-id'));if(!pe||!isMgr())break;ui.exf=ui.exf||{name:'',open:true,del:''};ui.exf.pe=ui.exf.pe===pe.id?'':pe.id;ui.exf.peVal=String(pe.pass);render();var pei=document.getElementById('exPassEdit');if(pei){pei.focus();pei.select();}break;}
     case 'expasssave':savePass(t.getAttribute('data-id'));break;
@@ -3485,7 +4059,9 @@ document.addEventListener('click',async function(e){
     case 'eeabs':{var EA=ui.ee,sa=t.getAttribute('data-sid');if(!EA||!(sa in EA.marks))break;
       EA.marks[sa]=parseMark(EA.marks[sa],0).v==='A'?'':'A';EA.dirty=true;EA.warned=false;render();
       if(EA.marks[sa]===''){var ia=document.querySelector('[data-ee="'+sa+'"]');if(ia)ia.focus();}break;}
-    case 'eeabsall':{var EB=ui.ee;if(!EB)break;var nb=0;Object.keys(EB.marks).forEach(function(k){if(String(EB.marks[k]).trim()===''){EB.marks[k]='A';nb++;}});
+    case 'eeabsall':{var EB=ui.ee,cB=EB&&S.classes[EB.cid];if(!EB||!cB)break;var nb=0;
+      /* only the students on screen (the chosen shift) */
+      cB.students.forEach(function(st){var k=st.id;if(String(EB.marks[k]==null?'':EB.marks[k]).trim()===''){EB.marks[k]='A';nb++;}});
       if(!nb){toast('No blank students.');break;}EB.dirty=true;EB.warned=false;render();toast(nb+' student'+(nb===1?'':'s')+' marked absent. Press Save to keep it.');break;}
     case 'eeback':{var EE=ui.ee;if(EE&&EE.dirty&&!EE.warned){EE.warned=true;toast('You have unsaved changes. Tap Back again to discard them.');break;}ui.ee=null;ui.view=ui.ex?'exam':'exams';render();break;}
     case 'amadd':addMonth();break;
@@ -3547,9 +4123,9 @@ document.addEventListener('click',async function(e){
       var sc=newClass('Example class (delete me)','Databases',sample);dbCreateClass(sc);
       ui.cid=sc.id;ui.view='class';ui.tab='mark';ui.mode='tap';ui.date=todayISO();render();break;}
     case 'addstudents':{
-      var gr2=genResult(c.students);if(gr2.error){toast(gr2.msg);break;}
-      var add=parseStudents(ui.addText,c.students),have={};
-      c.students.concat(add).forEach(function(s){have[s.roll]=1;});
+      var gr2=genResult(allOf(c));if(gr2.error){toast(gr2.msg);break;}
+      var add=parseStudents(ui.addText,allOf(c)),have={};
+      allOf(c).concat(add).forEach(function(s){have[s.roll]=1;});
       gr2.list.forEach(function(r2){if(!have[r2]){have[r2]=1;add.push({roll:r2,name:''});}});
       if(!add.length){toast('Type, paste or generate at least one student.');break;}
       var ridx=rollSections(yearOf(c.name)),clash=add.filter(function(s){return rollElsewhere(ridx,s.roll,c.name).length;});
@@ -3707,7 +4283,34 @@ document.addEventListener('click',async function(e){
         ui.secM.stRoll='';ui.secM.stName='';ui.secM.stMsg='';ui.secM.stAddOpen=false;render();
       }
       break;}
-    case 'secbulkopen':ui.secM.bulkOpen=true;ui.secM.stAddOpen=false;ui.secM.stMsg='';render();break;
+    case 'secbulkopen':ui.secM.bulkOpen=true;ui.secM.stAddOpen=false;ui.secM.beOpen=false;ui.secM.stMsg='';render();break;
+    case 'secbeopen':case 'secbereset':{
+      var pBo=ui.secM.openSec.split('|'),rBo=regsOf(pBo[0],pBo[1]);
+      ui.secM.beOpen=true;ui.secM.bulkOpen=false;ui.secM.stAddOpen=false;ui.secM.beMsg='';
+      ui.secM.beText=secEditText(rBo.length?rBo[0].students:[]);render();
+      var tBo=document.getElementById('secBeIn');if(tBo){tBo.focus();tBo.setSelectionRange(0,0);tBo.scrollTop=0;}break;}
+    case 'secbecancel':ui.secM.beOpen=false;ui.secM.beMsg='';ui.secM.beText='';render();break;
+    case 'secbecopy':{
+      var txC=ui.secM.beText||'';
+      (navigator.clipboard&&navigator.clipboard.writeText?navigator.clipboard.writeText(txC):Promise.reject()).then(function(){toast('Copied. Paste it into Excel or Google Sheets.');},function(){var ta=document.getElementById('secBeIn');if(ta){ta.focus();ta.select();}toast('Press Ctrl+C to copy the selected text.');});
+      break;}
+    case 'secbesave':{
+      var pBe=ui.secM.openSec.split('|');
+      if(ui.secM.bulkProg)break;
+      ui.secM.beMsg='';ui.secM.bulkProg={done:0,total:0,failed:0,current:null};render();
+      var eRes;
+      try{eRes=await bulkEditStudentsInSection(pBe[0],pBe[1],ui.secM.beText,secBulkProgUpdate);}
+      catch(eBe){console.error(eBe);eRes={updated:0,error:'Could not save the changes. Check your connection and try again.'};}
+      finally{ui.secM.bulkProg=null;}
+      if(eRes.error){
+        ui.secM.beMsg=(eRes.updated?eRes.updated+' updated. ':'')+eRes.error;
+        if(eRes.updated)toast(eRes.updated+' student'+(eRes.updated===1?'':'s')+' updated, with errors.');
+        render();
+      }else{
+        toast(eRes.updated+' student'+(eRes.updated===1?'':'s')+' updated in every subject register.'+(eRes.missing?' '+eRes.missing+' roll number'+(eRes.missing===1?' was':'s were')+' not in this section and skipped.':''));
+        ui.secM.beOpen=false;ui.secM.beText='';ui.secM.beMsg='';render();
+      }
+      break;}
     case 'secbulkcancel':ui.secM.bulkOpen=false;ui.secM.stMsg='';render();break;
     case 'secbulksave':{
       var pBk=ui.secM.openSec.split('|'),hdBk=pBk[0],scBk=pBk[1];
@@ -3734,12 +4337,12 @@ document.addEventListener('click',async function(e){
       var pEd=ui.secM.openSec.split('|'),hdEd=pEd[0],scEd=pEd[1];
       var regsEd=regsOf(hdEd,scEd),baseEd=regsEd[0];
       var stEd=(baseEd.students||[]).filter(function(s){return s.roll===stR;})[0];
-      if(stEd){ui.secM.editRoll=stR;ui.secM.editRollVal=stEd.roll;ui.secM.editNameVal=stEd.name||'';}
-      render();break;}
+      if(stEd){ui.secM.editRoll=stR;ui.secM.editRollVal=stEd.roll;ui.secM.editNameVal=stEd.name||'';ui.secM.editFather=stEd.father||'';ui.secM.editPhone=stEd.phone||'';ui.secM.editShift=stEd.shift==='Evening'?'Evening':'Morning';}
+      render();var fEd=document.getElementById('secEditNameVal');if(fEd)fEd.focus();break;}
     case 'secsteditcancel':ui.secM.editRoll=null;render();break;
     case 'secsteditsave':{
       var pSv=ui.secM.openSec.split('|'),hdSv=pSv[0],scSv=pSv[1];
-      var edErr=editStudentInSection(hdSv,scSv,ui.secM.editRoll,ui.secM.editRollVal,ui.secM.editNameVal);
+      var edErr=editStudentInSection(hdSv,scSv,ui.secM.editRoll,{roll:ui.secM.editRollVal,name:ui.secM.editNameVal,father:ui.secM.editFather,phone:ui.secM.editPhone,shift:ui.secM.editShift});
       if(edErr){toast(edErr);}
       else{toast('Student updated.');ui.secM.editRoll=null;render();}
       break;}
@@ -3823,6 +4426,10 @@ document.addEventListener('input',function(e){
   switch(t.id){
     case 'loginEmail':ui.loginEmail=t.value;break;
     case 'loginPass':ui.loginPass=t.value;break;
+    case 'pwCur':if(ui.pw)ui.pw.cur=t.value;break;
+    case 'mcrReason':if(ui.mcrf)ui.mcrf.reason=t.value;break;
+    case 'pwNew1':if(ui.pw)ui.pw.n1=t.value;break;
+    case 'pwNew2':if(ui.pw)ui.pw.n2=t.value;break;
     case 'quickIn':ui.quick=t.value;updateQuickPreview();break;
     case 'asgEmail':ui.asg.email=t.value;break;
     case 'asgFrom':ui.asg.from=t.value;break;
@@ -3848,6 +4455,8 @@ document.addEventListener('input',function(e){
     case 'tpQ':ui.tp.q=t.value;render();break;
     case 'tlEmail':ui.tp.lEmail=t.value;if(ui.tp.lmsg){ui.tp.lmsg='';var al2=document.querySelector('.tdetail [role=alert]');if(al2)al2.remove();}break;
     case 'tlPass':ui.tp.lPass=t.value;break;
+    case 'clEmail':if(ui.tp.cl)ui.tp.cl.email=t.value;break;
+    case 'clPass':if(ui.tp.cl)ui.tp.cl.pass=t.value;break;
     case 'taEmail':if(ui.ta){ui.ta.lEmail=t.value;if(ui.asg.msg){ui.asg.msg='';var al=document.querySelector('.assignbox [role=alert]');if(al)al.remove();}}break;
     case 'taPass':if(ui.ta)ui.ta.lPass=t.value;break;
     case 'qaEmail':qaState().lEmail=t.value;break;
@@ -3857,10 +4466,10 @@ document.addEventListener('input',function(e){
     case 'tpPass':ui.tp.pass=t.value;break;
     case 'genFrom':case 'genTo':case 'genStep':case 'genSkip':{
       ui.gen[{genFrom:'from',genTo:'to',genStep:'step',genSkip:'skip'}[t.id]]=t.value;
-      var gc=(ui.view==='class'&&ui.cid)?cls():(ui.as?asBase():null),gi=document.getElementById('genInfo'),gres=genResult(gc?gc.students:[]);
+      var gc=(ui.view==='class'&&ui.cid)?cls():(ui.as?asBase():null),gi=document.getElementById('genInfo'),gres=genResult(gc?allOf(gc):[]);
       if(gi){gi.textContent=gres.msg;gi.className='hint'+(gres.error?' warn':'');}
       break;}
-    case 'addIn':{ui.addText=t.value;var c=cls(),el2=document.getElementById('addCount');if(c&&el2)el2.textContent=t.value.trim()?parseStudents(t.value,c.students).length+' to add.':'Pasting two columns from Excel or Sheets works too.';}break;
+    case 'addIn':{ui.addText=t.value;var c=cls(),el2=document.getElementById('addCount');if(c&&el2)el2.textContent=t.value.trim()?parseStudents(t.value,allOf(c)).length+' to add.':'Pasting two columns from Excel or Sheets works too.';}break;
     case 'secDupName':ui.secM.dupName=t.value;break;
     case 'secCreateName':{
       ui.secM.createName=t.value;
@@ -3877,6 +4486,11 @@ document.addEventListener('input',function(e){
       if(!anyT&&!nt){nt=document.createElement('p');nt.id='secTNone';nt.className='muted';document.getElementById('secTList').appendChild(nt);}
       if(nt){nt.textContent=anyT?'':'No teacher matches “'+t.value.trim()+'”.';nt.style.display=anyT?'none':'';}
       break;}
+    case 'secBeIn':{
+      ui.secM.beText=t.value;
+      var elBe=document.getElementById('secBePreview');
+      if(elBe&&ui.secM.openSec){var pBi=ui.secM.openSec.split('|');elBe.textContent=secEditPreviewText(regsOf(pBi[0],pBi[1]),t.value);}
+      break;}
     case 'secBulkIn':{
       ui.secM.bulkText=t.value;
       var elPr=document.getElementById('secBulkPreview');
@@ -3887,6 +4501,9 @@ document.addEventListener('input',function(e){
       break;}
     case 'secEditRollVal':ui.secM.editRollVal=t.value;break;
     case 'secEditNameVal':ui.secM.editNameVal=t.value;break;
+    case 'secEditFather':ui.secM.editFather=t.value;break;
+    case 'secEditPhone':ui.secM.editPhone=t.value;break;
+    case 'secEditShift':ui.secM.editShift=t.value;break;
   }
 });
 document.addEventListener('change',function(e){
@@ -3939,17 +4556,24 @@ document.addEventListener('change',function(e){
   if(f==='cleave'){c.leaveAsPresent=t.checked;dbUpdateClass(c);return;}
 });
 document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')flushDays();});
-/* Student reports always print on one A4 page: lay the page out at print width, measure it,
-   and scale it down to fit. Marks sheets and other pages print normally. */
+/* Student reports always print on one A4 page and use the full page width. If the report is too tall at print
+   width, it is laid out wider (so it gets shorter) and then scaled down to exactly the page width: the smallest
+   such layout width that fits the page height is found by bisection. Marks sheets and other pages print normally. */
 var PRINT_W=718,PRINT_H=1040;
 function fitPrint(){
   if(ui.view!=='exreport'&&ui.view!=='attreport')return;
   var m=document.querySelector('.main');if(!m)return;
   document.documentElement.classList.add('printfit');m.style.zoom='';
-  var z=Math.min(1,PRINT_H/Math.max(1,m.scrollHeight),PRINT_W/Math.max(1,m.scrollWidth));
-  m.style.zoom=String(Math.floor(z*1000)/1000);
+  var measure=function(w){m.style.width=w+'px';var sw=Math.max(w,m.scrollWidth),h=Math.max(1,m.scrollHeight);return {w:w,z:Math.min(PRINT_W/sw,PRINT_H/h),fits:h*PRINT_W/sw<=PRINT_H-10};};
+  var best=measure(PRINT_W);
+  if(!best.fits){
+    var lo=PRINT_W,hi=PRINT_W*2.2,top=measure(hi);best=top;
+    for(var i=0;i<8;i++){var mid=Math.round((lo+hi)/2),r=measure(mid);if(r.fits){best=r;hi=mid;}else lo=mid;}
+    m.style.width=best.w+'px';
+  }
+  m.style.zoom=String(Math.floor(Math.min(1,best.z)*1000)/1000);
 }
-function unfitPrint(){var m=document.querySelector('.main');if(m)m.style.zoom='';document.documentElement.classList.remove('printfit');}
+function unfitPrint(){var m=document.querySelector('.main');if(m){m.style.zoom='';m.style.width='';}document.documentElement.classList.remove('printfit');}
 window.addEventListener('beforeprint',fitPrint);
 window.addEventListener('afterprint',unfitPrint);
 window.addEventListener('pagehide',flushDays);
@@ -3969,6 +4593,7 @@ window.addEventListener('pagehide',flushDays);
 })();
 
 document.addEventListener('submit',function(e){
+  if(e.target&&e.target.id==='pwForm'){e.preventDefault();changeMyPassword();return;}
   if(!e.target||e.target.id!=='loginForm')return;
   e.preventDefault();
   var em=String(ui.loginEmail||'').trim().toLowerCase(),pw=ui.loginPass||'';

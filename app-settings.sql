@@ -17,3 +17,6 @@ create policy settings_manage on public.app_settings for all to authenticated us
 
 insert into public.app_settings (key, value) values ('attendance_hidden', 'false'::jsonb)
   on conflict (key) do nothing;
+-- attendance_off = true turns off Attendance, Attendance report and Reports for everyone (Settings page).
+insert into public.app_settings (key, value) values ('attendance_off', 'false'::jsonb)
+  on conflict (key) do nothing;

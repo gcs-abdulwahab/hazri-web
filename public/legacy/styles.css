@@ -9,14 +9,22 @@
   --pt:#DDF3E6; --at:#FBE2DF; --lt:#FBEBCB; --pi:#11663D; --ai:#A12A1E; --li:#80500A;
   color-scheme:light;
 }
+/* Dark theme: follows the device unless Settings → Theme picks Light or Dark (html[data-theme]). */
 @media (prefers-color-scheme: dark){
-  :root{
+  :root:not([data-theme="light"]){
     --bg:#0C111B; --surface:#151C2B; --surface2:#1F283D; --ink:#E8ECF5; --muted:#9AA5BC; --line:#2A3550;
     --accent:#8FA3FF; --accent-ink:#0C111B; --accent-tint:#222C52;
     --pf:#46C98A; --af:#FF7A6E; --lf:#F0B13C; --onf:#0B1220;
     --pt:#123626; --at:#3C1D1B; --lt:#3A2D0E; --pi:#7FE0AB; --ai:#FF9C92; --li:#F5C86A;
     color-scheme:dark;
   }
+}
+:root[data-theme="dark"]{
+  --bg:#0C111B; --surface:#151C2B; --surface2:#1F283D; --ink:#E8ECF5; --muted:#9AA5BC; --line:#2A3550;
+  --accent:#8FA3FF; --accent-ink:#0C111B; --accent-tint:#222C52;
+  --pf:#46C98A; --af:#FF7A6E; --lf:#F0B13C; --onf:#0B1220;
+  --pt:#123626; --at:#3C1D1B; --lt:#3A2D0E; --pi:#7FE0AB; --ai:#FF9C92; --li:#F5C86A;
+  color-scheme:dark;
 }
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
@@ -48,6 +56,7 @@ p{margin:0}
 .btn.danger{color:var(--ai);border-color:var(--ai)}
 .btn.danger.armed{background:var(--af);color:var(--onf);border-color:var(--af)}
 .btn:disabled{opacity:.45;cursor:not-allowed}
+.field:disabled{opacity:.5;cursor:not-allowed}
 .btn.busy:disabled{opacity:1;cursor:progress;display:inline-flex;align-items:center;gap:8px}
 .spin{display:inline-block;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -142,8 +151,11 @@ td.nm{white-space:normal;min-width:130px;max-width:190px;overflow-wrap:anywhere;
 .ctx-tlist li[role="option"]:hover,.ctx-tlist li.act{background:var(--surface2)}
 .ctx-tlist li[aria-selected="true"]{background:var(--accent-tint);color:var(--accent)}
 .ctx-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.subtch-em{font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--muted);padding-left:2px;overflow-wrap:anywhere}
 .subtch-sub{font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.03em;padding-left:2px}
 .srow-edit.sthead{padding-top:4px;padding-bottom:4px;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.stfull{padding:12px 10px;border-top:1px solid var(--line);background:var(--surface2);border-radius:10px}
+.stfull .lbl{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);min-width:0}
 .srow-edit.stedit{grid-template-columns:110px minmax(0,1fr) auto;align-items:end}
 .srow-edit.stedit .lbl{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);min-width:0}
 @media (max-width:560px){.srow-edit.stedit{grid-template-columns:1fr}.srow-edit.stedit .row{justify-self:start}}
@@ -312,6 +324,22 @@ table.grid td{vertical-align:top;padding:6px}
 .rtiles .rp b{color:var(--pi)}
 .rtiles .rf b{color:var(--ai)}
 .rtiles .ra b{color:var(--li)}
+.rtiles .rmiss b{color:var(--ai)}
+/* Exam: per-subject stats line and pass / fail / absent bar on the teacher's exam page */
+.exst{display:block;margin-top:6px;font-size:13px;color:var(--muted);line-height:1.6}
+.exst b{color:var(--ink);font-variant-numeric:tabular-nums}
+.exst b.t-yes{color:var(--pi)} .exst b.short{color:var(--ai)}
+.exbar{margin-top:6px;max-width:360px}
+.exnotes{margin:12px 0 0;padding-left:18px;display:grid;gap:4px}
+.result.preview{border-left-style:dashed}
+/* a student left unmarked after trying to submit */
+table.marks tr.miss td{background:var(--at)}
+table.marks tr.miss td:first-child{box-shadow:inset 3px 0 0 var(--af)}
+/* a mark that differs from the saved result */
+table.marks tr.chg td{background:var(--lt)}
+table.marks tr.chg td:first-child{box-shadow:inset 3px 0 0 var(--lf)}
+.was{display:inline-block;margin-left:8px;font-size:12px;font-weight:600;color:var(--li);white-space:nowrap}
+.chgnote{color:var(--li)} .chgnote.none{color:var(--muted)}
 
 /* year tabs on Classes / My classes */
 .yeartabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 14px}
@@ -362,6 +390,11 @@ html.printfit .main{width:718px;margin:0!important;padding:0!important}
 html.printfit .stack{gap:8px}
 html.printfit .card{padding:10px 12px;box-shadow:none}
 html.printfit .tbl-wrap{overflow:visible!important}
+/* every block of the printed report spans the same full width; table headings may wrap so tables stay inside their cards */
+html.printfit .main>.stack>*,html.printfit .report>*{width:auto;max-width:none;align-self:stretch}
+html.printfit table{width:100%;table-layout:auto}
+html.printfit th{white-space:normal;vertical-align:bottom}
+html.printfit th,html.printfit td{padding:6px 8px}
 @media print{html.printfit .main{break-inside:avoid;page-break-inside:avoid}}
 /* centre the report on the A4 sheet (printable area 190 × 277 mm ≈ 718 × 1047 px; PRINT_H in app.js is 1040) */
 @media print{html.printfit .wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:1040px}}
@@ -431,7 +464,8 @@ html.printfit .er-row{grid-template-columns:120px minmax(0,1fr) 88px}
 .er-father .hint{margin-right:4px}
 .er-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .er-meta .chip{font-size:12px;padding:3px 10px}
-.er-meta .rollbtn{padding:0 2px;margin:0 -2px}
+.er-head h2 .mono{font-family:var(--font-mono);font-weight:600}
+.er-sname b{font-size:17px}
 .er-actions{display:flex;flex-wrap:wrap;gap:6px}
 @media print{.er-meta .chip{border:1px solid #999}.er-head{border-color:#ccc}}
 /* Demo mode: badge beside the app name, and the on/off switch on the Admins page */
@@ -444,3 +478,56 @@ html.printfit .er-row{grid-template-columns:120px minmax(0,1fr) 88px}
 .switch[aria-checked="true"] .switch-knob{transform:translateX(22px)}
 .switch:disabled{opacity:.6}
 .switch-txt{min-width:2em}
+/* Shift switch in the menu, and the badge beside page titles when one shift is chosen */
+/* phones: the menu is a bottom bar, so the switch sits under the page title instead */
+.nav .shiftseg{display:none}
+.top .shiftseg{margin-top:8px;max-width:320px;font-size:13px}
+.top .shiftseg button{min-height:32px}
+@media (min-width:900px){
+  .top .shiftseg{display:none}
+  .nav .shiftseg{display:flex;margin:0 0 14px;font-size:13px}
+  .nav .shiftseg button{display:block;flex:1;min-height:34px;padding:6px 4px;font-size:13px;gap:0;justify-content:center;text-align:center}
+}
+.shift-badge{display:inline-block;vertical-align:middle;margin-left:8px;padding:2px 9px;border-radius:999px;background:var(--accent-tint);color:var(--accent);font:600 12px var(--font-body);letter-spacing:0}
+@media print{.shift-badge{border:1px solid #999;background:none;color:#000}}
+
+/* Exam report: grouped column chart (student · section average · class average). Colors validated for both modes. */
+.cc{--c-me:#2443B5;--c-sec:#f47230;--c-cls:#00b894;--c-grid:var(--line);display:grid;grid-template-columns:30px minmax(0,1fr);grid-template-rows:240px auto;column-gap:8px;margin-top:6px}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .cc{--c-me:#338ced;--c-sec:#e76624;--c-cls:#00a888}}
+:root[data-theme="dark"] .cc{--c-me:#338ced;--c-sec:#e76624;--c-cls:#00a888}
+.erlegend i.k-me,.erlegend i.k-sec,.erlegend i.k-cls,.cc-tr i{display:inline-block;width:12px;height:12px;border-radius:3px}
+.k-me{background:var(--c-me,#2443B5)}.k-sec{background:var(--c-sec,#f47230)}.k-cls{background:var(--c-cls,#00b894)}
+.erlegend{--c-me:#2443B5;--c-sec:#f47230;--c-cls:#00b894}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .erlegend{--c-me:#338ced;--c-sec:#e76624;--c-cls:#00a888}}
+:root[data-theme="dark"] .erlegend{--c-me:#338ced;--c-sec:#e76624;--c-cls:#00a888}
+.erlegend i.k-pass{display:inline-block;width:16px;height:0;border-top:2px solid var(--af)}
+.cc-y{position:relative;font:11px var(--font-mono);color:var(--muted)}
+.cc-y span{position:absolute;right:0;transform:translateY(50%);line-height:1}
+.cc-plot{position:relative;border-bottom:1px solid var(--muted)}
+.cc-fail{position:absolute;left:0;right:0;bottom:0;height:33%;background:var(--at);opacity:.45}
+.cc-grid{position:absolute;left:0;right:0;border-top:1px solid var(--c-grid)}
+.cc-pass{position:absolute;left:0;right:0;border-top:2px solid var(--af);z-index:1;pointer-events:none}
+.cc-y .cc-y33{color:var(--ink);font-weight:700}
+.cc-groups{position:absolute;inset:0;display:flex;align-items:flex-end;z-index:2}
+.cc-g{position:relative;flex:1 1 0;height:100%;display:flex;align-items:flex-end;justify-content:center;gap:2px;padding:0 4px;outline:none;border-radius:6px}
+.cc-g:hover,.cc-g:focus-visible{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+.cc-g:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
+.cc-b{position:relative;flex:none;width:min(24px,calc((100% - 4px) / 3));border-radius:4px 4px 0 0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.cc-b.none{height:0}
+.b-me{background:var(--c-me)}.b-sec{background:var(--c-sec)}.b-cls{background:var(--c-cls)}
+.cc-b em{position:absolute;z-index:3;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:3px;font:600 12px var(--font-mono);font-style:normal;color:var(--ink);white-space:nowrap}
+.cc-b.ab{height:0}.cc-b.ab em{color:var(--ai);font-family:inherit;font-size:11px;background:var(--surface);padding:0 3px;border-radius:3px}
+.cc-tip{display:none;position:absolute;top:2px;left:50%;transform:translateX(-50%);z-index:5;min-width:170px;padding:8px 10px;border-radius:8px;background:var(--surface);color:var(--ink);border:1px solid var(--line);box-shadow:0 6px 20px rgba(15,23,40,.18);font-size:13px;text-align:left}
+.cc-g:hover .cc-tip,.cc-g:focus-visible .cc-tip{display:grid;gap:3px}
+.cc-g:first-child .cc-tip{left:0;transform:none}.cc-g:last-child .cc-tip{left:auto;right:0;transform:none}
+.cc-tt{font-weight:600;margin-bottom:2px}
+.cc-tr{display:flex;align-items:center;gap:6px;white-space:nowrap}.cc-tr b{font-family:var(--font-mono);min-width:44px}
+.cc-unit{grid-column:1;grid-row:2;text-align:right;font-size:11px;padding-top:6px}
+.cc-x{grid-column:2;grid-row:2;display:flex}
+.cc-x span{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 2px 0;text-align:center;font-size:13px;line-height:1.2}
+.cc-x b{font-weight:500;overflow-wrap:break-word;hyphens:auto;max-width:100%}
+.cc-scroll{overflow-x:auto;padding-top:4px}
+.cc{min-width:calc(38px + var(--n,6) * 58px)}
+.cc-x .chip{padding:1px 6px;font-size:11px;line-height:1.4;flex:none}
+@media (max-width:560px){.cc{grid-template-rows:200px auto;grid-template-columns:24px minmax(0,1fr)}.cc-b em{font-size:10px}.cc-x span{font-size:11px}.cc-g{padding:0 2px}}
+@media print{.cc-tip{display:none!important}.cc-g{background:none!important;box-shadow:none!important}}

@@ -1,9 +1,10 @@
--- Hazri Register: Demo mode (super admin only).
--- Dummy data is the exam marks saved with updated_by = 'dummy-test'.
---   Demo OFF: those rows are moved out of exam_marks into demo_exam_marks (kept, not lost).
---   Demo ON:  they are copied back, except where a register now has real marks for that exam.
+-- Hazri Register: Demo mode (registrar or super admin, from Settings or Admins).
+-- Dummy data is anything saved with updated_by = 'dummy-test':
+--   exam marks (exam_marks) and monthly attendance totals (monthly_totals).
+--   Demo OFF: those rows are moved into demo_exam_marks / demo_monthly_totals (kept, not lost).
+--   Demo ON:  they are copied back, except where a register now has real data for that exam / month.
 -- app_settings.demo_mode records the state so every user sees the DEMO badge while it is on.
--- Run once in Supabase > SQL Editor. Needs app-settings.sql (app_settings table) first.
+-- Run once in Supabase > SQL Editor. Needs app-settings.sql (app_settings table) first. Safe to re-run.
 
 create table if not exists public.demo_exam_marks (
   class_id uuid not null,
@@ -14,16 +15,27 @@ create table if not exists public.demo_exam_marks (
   updated_at timestamptz,
   primary key (class_id, exam_id)
 );
--- Only the function below touches it.
+create table if not exists public.demo_monthly_totals (
+  class_id uuid not null,
+  month text not null,
+  delivered integer not null default 0,
+  attended jsonb not null default '{}'::jsonb,
+  updated_by text,
+  updated_at timestamptz,
+  primary key (class_id, month)
+);
+-- Only the function below touches them.
 alter table public.demo_exam_marks enable row level security;
+alter table public.demo_monthly_totals enable row level security;
 
 create or replace function public.set_demo_mode(p_on boolean) returns jsonb
 language plpgsql security definer set search_path to 'public' as $$
 declare
   v_n integer := 0;
+  v_a integer := 0;
 begin
-  if not coalesce(public.is_super(), false) then
-    raise exception 'Only the super admin can switch demo mode' using errcode = '42501';
+  if not coalesce(public.is_manager(), false) then
+    raise exception 'Only the registrar or super admin can switch demo mode' using errcode = '42501';
   end if;
   if p_on then
     insert into public.exam_marks (class_id, exam_id, total, marks, updated_by, updated_at)
@@ -33,6 +45,12 @@ begin
        and exists (select 1 from public.exams e where e.id = d.exam_id)
        and not exists (select 1 from public.exam_marks m where m.class_id = d.class_id and m.exam_id = d.exam_id);
     get diagnostics v_n = row_count;
+    insert into public.monthly_totals (class_id, month, delivered, attended, updated_by, updated_at)
+    select d.class_id, d.month, d.delivered, d.attended, 'dummy-test', now()
+      from public.demo_monthly_totals d
+     where exists (select 1 from public.classes c where c.id = d.class_id)
+       and not exists (select 1 from public.monthly_totals m where m.class_id = d.class_id and m.month = d.month);
+    get diagnostics v_a = row_count;
   else
     insert into public.demo_exam_marks (class_id, exam_id, total, marks, updated_by, updated_at)
     select class_id, exam_id, total, marks, updated_by, updated_at
@@ -41,11 +59,18 @@ begin
       set total = excluded.total, marks = excluded.marks, updated_by = excluded.updated_by, updated_at = excluded.updated_at;
     delete from public.exam_marks where updated_by = 'dummy-test';
     get diagnostics v_n = row_count;
+    insert into public.demo_monthly_totals (class_id, month, delivered, attended, updated_by, updated_at)
+    select class_id, month, delivered, attended, updated_by, updated_at
+      from public.monthly_totals where updated_by = 'dummy-test'
+    on conflict (class_id, month) do update
+      set delivered = excluded.delivered, attended = excluded.attended, updated_by = excluded.updated_by, updated_at = excluded.updated_at;
+    delete from public.monthly_totals where updated_by = 'dummy-test';
+    get diagnostics v_a = row_count;
   end if;
   insert into public.app_settings (key, value, updated_by, updated_at)
   values ('demo_mode', to_jsonb(p_on), lower(auth.jwt() ->> 'email'), now())
   on conflict (key) do update set value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at;
-  return jsonb_build_object('on', p_on, 'rows', v_n);
+  return jsonb_build_object('on', p_on, 'rows', v_n, 'attendance_rows', v_a);
 end;
 $$;
 
