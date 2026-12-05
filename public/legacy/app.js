@@ -89,7 +89,7 @@ var ui={auth:'loading',email:'',userId:null,authError:'',loading:false,loadError
   quick:'',qWho:'present',qOthers:true,save:'idle',confirm:null,lastKey:'',
   asg:{email:'',from:'',msg:''},imp:null,admin:null,adm:{rows:null,loading:false,err:'',group:'section',teacher:'',list:null,newEmail:'',msg:''},admC:null,
   draft:null,lastTop:'home',cFilter:'First Year',tp:{list:null,err:'',name:'',dept:'',email:'',pass:'123456',msg:'',busy:false,open:'',cid:'',from:'',armed:'',secK:'',subSel:''},addText:'',gen:{from:'',to:'',step:'1',skip:''},
-  secM:{filterProg:'all',filterYear:'First Year',openSec:'',createOpen:false,createHead:'',createName:'',createMsg:'',renameOpen:false,renameVal:'',renameMsg:'',delConfirm:false,stAddOpen:false,stRoll:'',stName:'',stMsg:'',bulkOpen:false,bulkText:'',editRoll:null,editRollVal:'',editNameVal:'',armedRoll:null,tPickOpen:false,tFrom:todayISO(),selectedTids:{},tMsg:'',subSel:''}};
+  secM:{filterProg:'all',filterYear:'First Year',openSec:'',createOpen:false,createHead:'',createName:'',createMsg:'',renameOpen:false,renameVal:'',renameMsg:'',delConfirm:false,stAddOpen:false,stRoll:'',stName:'',stMsg:'',bulkOpen:false,bulkText:'',bulkProg:null,renameBusy:'',delBusy:'',delMsg:'',dupOpen:false,dupName:'',dupTeachers:true,dupStudents:false,dupBusy:null,dupMsg:'',editRoll:null,editRollVal:'',editNameVal:'',armedRoll:null,tPickOpen:false,tFrom:todayISO(),selectedTids:{},tMsg:'',subSel:''}};
 var YEARS=['First Year','Second Year'];
 var PROGRAMS_BUILTIN=['FSc Pre-Engineering','FSc Pre-Medical','ICS Physics','ICS Statistics','ICS Economics','I.Com','FA General Science','FA Humanities'];
 var PROGRAM_SUBJECTS={'FSc Pre-Engineering':['Physics','Chemistry','Mathematics'],'FSc Pre-Medical':['Physics','Chemistry','Biology'],
@@ -1096,10 +1096,12 @@ function parseStudents(text,existing){
       roll=m2[2];name=m2[1];
     }else{
       var m3=line.match(/^(\S*\d\S*)\s+(.+)$/);
-      if(m3){roll=m3[1];name=m3[2];}else{name=line;}
+      if(m3){roll=m3[1];name=m3[2];}
+      else if(/^\S*\d\S*$/.test(line)){roll=line;} /* a lone roll number such as "103" */
+      else{name=line;}
     }
-    n++;if(!roll)roll=String(n);
-    out.push({id:newId(),roll:roll.slice(0,40),name:name.slice(0,200)});
+    n++;var auto=!roll;if(auto)roll=String(n);
+    out.push({id:newId(),roll:roll.slice(0,40),name:name.slice(0,200),auto:auto});
   });
   return out;
 }
@@ -1540,8 +1542,10 @@ function removeRegs(regs){
   var keep=regs.filter(function(c){return c.students.length;});
   if(keep.length&&!ui.canArchive){toast('This has students, so it cannot be deleted yet. Please try again later.');return false;}
   var now=new Date().toISOString();
+  /* Always archive when possible: a register's students, attendance, monthly totals and exam marks stay in the
+     database (deleting a register row would cascade them away). Only very old databases without archiving delete. */
   regs.forEach(function(c){
-    if(c.students.length){c.archived=true;run(async function(){chk(await sb.from('classes').update({archived_at:now}).eq('id',c.id));});}
+    if(ui.canArchive||c.students.length){c.archived=true;run(async function(){chk(await sb.from('classes').update({archived_at:now}).eq('id',c.id));});}
     else{delete S.classes[c.id];delete S.att[c.id];dbDeleteClass(c.id);}
   });
   return true;
@@ -1947,6 +1951,109 @@ function allSections(){
     return (a.head+' '+a.sec).localeCompare(b.head+' '+b.sec,undefined,{numeric:true});
   });
 }
+/* Each subject register of a section with the teachers assigned to it today. */
+function secSubjectTeachers(regs){
+  var t=todayISO();
+  return regs.map(function(c){
+    var seen={},em=[];
+    (c.assign||[]).forEach(function(a){if(a.from<=t&&(!a.to||t<=a.to)&&!seen[a.email]){seen[a.email]=1;em.push(a.email);}});
+    return {cid:c.id,subject:c.subject||'General',teachers:em};
+  }).sort(function(a,b){return a.subject.localeCompare(b.subject);});
+}
+/* ---------- subject teacher menu on section cards: assign, change or remove the teacher of one subject ---------- */
+var stMenu=null;
+function subTchClose(){if(stMenu){stMenu.remove();stMenu=null;}}
+function subTchOpen(cid,anchor){
+  var c=S.classes[cid];if(!c)return;
+  subTchClose();
+  var sp=splitName(c.name),cur=secSubjectTeachers([c])[0].teachers.map(function(x){return String(x).toLowerCase();});
+  /* Teachers from the subject's own department first, then everyone else, each alphabetical. */
+  var subj=String(c.subject||'').toLowerCase();
+  var fromDept=function(x){var d=String(x.department||'').toLowerCase();return d&&subj&&(d.indexOf(subj)>=0||subj.indexOf(d)>=0)?0:1;};
+  var list=(ui.tp.list||[]).filter(function(x){return x.email&&cur.indexOf(String(x.email).toLowerCase())<0;}).sort(function(a,b){
+    return fromDept(a)-fromDept(b)||String(a.name||a.email).localeCompare(String(b.name||b.email));});
+  var m=document.createElement('div');m.className='ctxmenu';m.setAttribute('role','dialog');m.setAttribute('aria-label',(c.subject||'Subject')+' teacher');
+  m.innerHTML='<p class="hint" style="margin:0">'+esc(sp.sec||'')+' · '+esc(sp.head||'')+'</p>'+
+    '<h3 style="margin:2px 0 8px">'+esc(c.subject||'General')+'</h3>'+
+    (cur.length?'<div class="ctx-cur">'+cur.map(function(em){return '<div class="ctx-row"><span class="chip blue">'+esc(teacherLabel(em))+'</span><button type="button" class="btn small danger" data-ctx="rm" data-em="'+esc(em)+'">Remove</button></div>';}).join('')+'</div>'
+      :'<p class="hint" style="margin:0 0 6px">No teacher is assigned to this subject.</p>')+
+    '<label class="lbl" style="margin-top:6px">'+(cur.length?'Change to':'Assign teacher')+
+      '<input class="field" type="search" data-ctx="q" placeholder="Type a name or department…" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="ctxTList" aria-autocomplete="list"></label>'+
+    '<input type="hidden" data-ctx="pick" value="">'+
+    '<ul class="combo-list ctx-tlist" id="ctxTList" role="listbox" aria-label="Teachers"></ul>'+
+    '<p class="hint warn" data-ctx="msg" role="status" style="margin:4px 0 0"></p>'+
+    '<div class="row" style="margin-top:8px"><button type="button" class="btn primary small" data-ctx="save">'+(cur.length?'Reassign':'Assign')+'</button><button type="button" class="btn small" data-ctx="close">Cancel</button></div>';
+  document.body.appendChild(m);stMenu=m;m.dataset.cid=cid;
+  var qIn=m.querySelector('[data-ctx="q"]'),pick=m.querySelector('[data-ctx="pick"]'),ul=m.querySelector('#ctxTList'),act=0,shown=[];
+  function draw(){
+    var q=qIn.value.trim().toLowerCase(),words=q.split(/\s+/).filter(Boolean);
+    shown=list.filter(function(x){var hay=(String(x.name||'')+' '+String(x.department||'')+' '+String(x.email)).toLowerCase();return words.every(function(w){return hay.indexOf(w)>=0;});});
+    if(act>=shown.length)act=Math.max(0,shown.length-1);
+    ul.innerHTML=shown.length?shown.map(function(x,i){var em=String(x.email).toLowerCase();
+      return '<li role="option" id="ctxT'+i+'" data-ctx="opt" data-em="'+esc(em)+'" aria-selected="'+(pick.value===em)+'" class="'+(i===act?'act':'')+'"><b>'+esc(x.name||x.email)+'</b>'+(x.department?' <span class="hint">· '+esc(x.department)+'</span>':'')+'</li>';}).join('')
+      :'<li class="muted" style="padding:6px 8px">'+(list.length?'No teacher matches “'+esc(qIn.value.trim())+'”.':'Teacher list not loaded yet.')+'</li>';
+    qIn.setAttribute('aria-activedescendant',shown.length?'ctxT'+act:'');
+  }
+  function choose(em){
+    pick.value=em;var x=list.filter(function(y){return String(y.email).toLowerCase()===em;})[0];
+    if(x)qIn.value=x.name||x.email;
+    act=0;draw();
+    var msg=m.querySelector('[data-ctx="msg"]');if(msg)msg.textContent='';
+    var sv=m.querySelector('[data-ctx="save"]');if(sv)sv.focus();
+  }
+  qIn.addEventListener('input',function(){pick.value='';act=0;draw();});
+  qIn.addEventListener('keydown',function(e){
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(!shown.length)return;act=(act+(e.key==='ArrowDown'?1:-1)+shown.length)%shown.length;draw();
+      var li=ul.querySelector('.act');if(li)li.scrollIntoView({block:'nearest'});}
+    else if(e.key==='Enter'){e.preventDefault();if(shown[act])choose(String(shown[act].email).toLowerCase());}
+  });
+  draw();
+  var r=anchor.getBoundingClientRect(),w=m.offsetWidth,hgt=m.offsetHeight;
+  var left=Math.min(Math.max(8,r.left),window.innerWidth-w-8);
+  var top=r.bottom+6;if(top+hgt>window.innerHeight-8&&r.top-hgt-6>8)top=r.top-hgt-6;
+  m.style.left=(left+window.scrollX)+'px';m.style.top=(top+window.scrollY)+'px';
+  m.addEventListener('click',function(e){e.stopPropagation();var b=e.target.closest('[data-ctx]');if(!b||b.tagName==='SELECT')return;
+    var k=b.getAttribute('data-ctx');
+    if(k==='opt')choose(b.getAttribute('data-em'));
+    else if(k==='close')subTchClose();
+    else if(k==='save')subTchSave(cid,cur);
+    else if(k==='rm')subTchRemove(cid,b.getAttribute('data-em'));});
+  qIn.focus();
+}
+function subTchBusy(on,txt){
+  if(!stMenu)return;stMenu.querySelectorAll('button,select,input').forEach(function(b){b.disabled=on;});
+  var msg=stMenu.querySelector('[data-ctx="msg"]');if(msg)msg.textContent=txt||'';
+}
+async function subTchSave(cid,cur){
+  var c=S.classes[cid];if(!c||!stMenu)return;
+  var em=stMenu.querySelector('[data-ctx="pick"]').value;
+  if(!em){subTchBusy(false,'Choose a teacher first.');return;}
+  var sp=splitName(c.name),subs=[c.subject||''];
+  subTchBusy(true,'Saving…');
+  try{
+    /* End the current teachers yesterday and start the new one today, so past attendance keeps the old name. */
+    for(var i=0;i<cur.length;i++){var r=await sb.rpc('unassign_teacher',{p_section:c.name,p_email:cur[i],p_subjects:subs});if(r.error)throw r.error;}
+    await assignTeachersToSection(sp.head,sp.sec,[em],todayISO(),subs);
+    subTchClose();render();
+    toast(teacherLabel(em)+(cur.length?' now teaches ':' assigned to ')+(c.subject||'the subject')+' in '+sp.sec+'.');
+  }catch(e){console.error(e);subTchBusy(false,'Could not save: '+(e.message||'check your connection and try again.'));}
+}
+async function subTchRemove(cid,em){
+  var c=S.classes[cid];if(!c||!stMenu)return;
+  var sp=splitName(c.name);
+  subTchBusy(true,'Removing…');
+  try{
+    await removeTeacherFromSection(sp.head,sp.sec,em,[c.subject||'']);
+    subTchClose();render();
+    toast(teacherLabel(em)+' removed from '+(c.subject||'the subject')+' in '+sp.sec+'.');
+  }catch(e){console.error(e);subTchBusy(false,'Could not remove: '+(e.message||'check your connection and try again.'));}
+}
+document.addEventListener('click',function(e){if(stMenu&&!stMenu.contains(e.target)&&!e.target.closest('[data-act="subtch"]'))subTchClose();},true);
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&stMenu){subTchClose();return;}
+  var t=e.target;
+  if((e.key==='Enter'||e.key===' ')&&t&&t.classList&&t.classList.contains('sec-card')&&t.getAttribute('data-act')==='secopen'){e.preventDefault();t.click();}
+});
 function sectionTeachers(head,sec){
   var regs=regsOf(head,sec),t=todayISO(),seen={},out=[];
   regs.forEach(function(c){
@@ -1961,40 +2068,86 @@ function sectionTeachers(head,sec){
   });
   return out;
 }
-async function createSectionInProgram(head,name){
-  head=String(head||'').trim();
-  var v=String(name||'').trim().replace(/^section\s+/i,'');
-  if(!head)return 'Choose a class / program first.';
-  if(!v)return 'Enter a section name.';
-  var sec='Section '+v;
-  var subs=classSubjects(head);
-  if(!subs.length){
-    var pName=head.split(' · ').slice(1).join(' · '),yr=head.split(' · ')[0];
-    subs=defaultSubjects(pName,yr);
-  }
-  if(!subs.length)subs=['General'];
-  var nm=(head+' · '+sec).slice(0,200);
-  var r=await sb.rpc('create_section',{p_name:nm,p_subjects:subs});
-  if(r.error)return r.error.message||'Could not create section.';
-  await loadAll();
-  return '';
+/* "IP1, IP2, Section IP3" -> {list:['IP1','IP2','IP3'], dup:[...repeated], exist:[...already in the program]} */
+function secCreateParse(head,text){
+  var have={},seen={},list=[],dup=[],exist=[];
+  if(head)regsOf(head).forEach(function(c){have[splitName(c.name).sec.toLowerCase()]=1;});
+  String(text||'').split(/[,;\n]+/).forEach(function(x){
+    var v=x.trim().replace(/^section\s+/i,'').replace(/\s+/g,' ');if(!v)return;
+    var k=('Section '+v).toLowerCase();
+    if(seen[k]){dup.push(v);return;}seen[k]=1;
+    if(have[k]){exist.push(v);return;}
+    list.push(v);
+  });
+  return {list:list,dup:dup,exist:exist};
 }
-async function renameSection(head,oldSec,newName){
+function secSubjectsFor(head){
+  var subs=classSubjects(head);
+  if(!subs.length){var pName=head.split(' · ').slice(1).join(' · '),yr=head.split(' · ')[0];subs=defaultSubjects(pName,yr);}
+  return subs.length?subs:['General'];
+}
+function secCreateWhereText(head,name,subs){
+  if(!head)return 'Choose a class / program.';
+  var P=secCreateParse(head,name),n=P.list.length;
+  var what=n>1?n+' sections (<b>'+esc(P.list.join(', '))+'</b>)':n===1?'<b>Section '+esc(P.list[0])+'</b>':'the section';
+  return 'Will create '+what+' in <b>'+esc(head)+'</b>'+
+    (subs&&subs.length?', each with '+subs.length+' subject register'+(subs.length===1?'':'s')+': '+esc(subs.join(', '))+'.':'.')+
+    (P.exist.length?' <span class="warn">Already exist, will be skipped: '+esc(P.exist.join(', '))+'.</span>':'')+
+    (P.dup.length?' <span class="warn">Typed twice: '+esc(P.dup.join(', '))+'.</span>':'')+
+    '<br>Separate several names with commas, e.g. <span class="mono">IP3, IP4, IP5</span>.';
+}
+function secCreateProgHtml(p){
+  var tot=p.total||1,pct=Math.round((p.n||0)/tot*100);
+  return '<div style="margin-top:4px"><div class="bar" role="progressbar" aria-label="Creating sections" aria-valuemin="0" aria-valuemax="'+tot+'" aria-valuenow="'+(p.n||0)+'"><i class="P" style="width:'+pct+'%;transition:width .3s"></i></div>'+
+    '<p class="hint" aria-live="polite" style="margin-top:6px">'+esc(p.text||'Checking…')+'</p></div>';
+}
+/* Create one or more comma-separated sections in a program. Returns {made:[...], failed:[...], skipped:[...], error:''}. */
+/* opts.subs: subjects to use instead of the program's; opts.after(sec,label): extra work per new section (used by Duplicate). */
+async function createSectionsInProgram(head,text,onStep,opts){
+  head=String(head||'').trim();opts=opts||{};
+  var step=onStep||function(){};
+  if(!head)return {made:[],failed:[],skipped:[],error:'Choose a class / program first.'};
+  var P=secCreateParse(head,text);
+  if(!P.list.length)return {made:[],failed:[],skipped:P.exist,error:P.exist.length?'Already in '+head+': '+P.exist.map(function(v){return 'Section '+v;}).join(', ')+'.':'Enter a section name.'};
+  var subs=opts.subs&&opts.subs.length?opts.subs:secSubjectsFor(head),made=[],failed=[],tot=P.list.length+1;
+  for(var i=0;i<P.list.length;i++){
+    var sec='Section '+P.list[i],lbl=P.list.length>1?(i+1)+' of '+P.list.length+': ':'';
+    step({n:i,total:tot,text:'Creating '+lbl+sec+' with '+subs.length+' subject register'+(subs.length===1?'':'s')+'…'});
+    var r=await sb.rpc('create_section',{p_name:(head+' · '+sec).slice(0,200),p_subjects:subs});
+    if(r.error){failed.push(sec+': '+(r.error.message||'failed'));continue;}
+    if(opts.after){
+      try{await opts.after(sec,function(txt){step({n:i+0.5,total:tot,text:lbl+sec+': '+txt});});}
+      catch(eA){console.error(eA);failed.push(sec+' (created, but copying stopped): '+(eA.message||'failed'));}
+    }
+    made.push(sec);
+  }
+  if(made.length){step({n:P.list.length,total:tot,text:made.length+' section'+(made.length===1?'':'s')+' created. Loading…'});await loadAll();}
+  step({n:tot,total:tot,text:'Done.'});
+  return {made:made,failed:failed,skipped:P.exist,error:failed.join('; ')};
+}
+async function renameSection(head,oldSec,newName,onStep){
+  var step=onStep||function(){};
   var v=String(newName||'').trim().replace(/^section\s+/i,'');
   if(!v)return 'Enter a section name.';
   var ns='Section '+v;
-  if(ns.toLowerCase()===oldSec.toLowerCase())return '';
+  if(ns===oldSec)return '';
+  if(ns.toLowerCase()!==oldSec.toLowerCase()&&regsOf(head).some(function(c){return splitName(c.name).sec.toLowerCase()===ns.toLowerCase();}))return ns+' already exists in '+head+'.';
   var oldNm=(head+' · '+oldSec).slice(0,200);
   var newNm=(head+' · '+ns).slice(0,200);
+  step('Renaming to '+ns+'…');
   var r=await sb.rpc('rename_section',{p_old:oldNm,p_new:newNm});
   if(r.error)return r.error.message||'Could not rename section.';
+  step('Saved. Loading…');
   await loadAll();
   return '';
 }
-async function deleteSection(head,sec){
+async function deleteSection(head,sec,onStep){
+  var step=onStep||function(){},n=regsOf(head,sec).length;
   var nm=(head+' · '+sec).slice(0,200);
+  step('Archiving '+n+' subject register'+(n===1?'':'s')+'…');
   var r=await sb.rpc('archive_section',{p_name:nm});
   if(r.error)throw r.error;
+  step('Archived. Updating the list…');
   await loadAll();
   return true;
 }
@@ -2008,44 +2161,79 @@ async function addStudentToSection(head,sec,roll,name){
   await loadAll();
   return '';
 }
-async function bulkAddStudentsToSection(head,sec,text){
-  var regs=regsOf(head,sec);
-  if(!regs.length)return {count:0,skipped:0,error:'No registers in this section.'};
-  var base=regs[0];
-  var typed=parseStudents(text,base.students);
-  if(!typed.length)return {count:0,skipped:0,error:'No students found to add.'};
-  var seen={},list=[],have={};
-  base.students.forEach(function(s){have[s.roll.toLowerCase()]=true;});
-  var skipped=0;
-  typed.forEach(function(s){
-    var rk=s.roll.toLowerCase();
-    if(seen[rk]||have[rk]){skipped++;return;}
-    seen[rk]=true;
-    list.push({roll:s.roll,name:s.name});
+/* Sort pasted lines into: new students to add, existing students whose name changes, and lines left alone.
+   A roll already in the section is updated (its name), never added twice. A blank pasted name never wipes a saved one,
+   and a roll the parser had to invent (line with no roll number) is never used to update anyone. */
+function secBulkPlan(regs,text){
+  var base=regs[0],ex={},P={add:[],upd:[],same:0,dup:0,noName:0};
+  regs.forEach(function(c){c.students.forEach(function(s){var k=s.roll.toLowerCase();var e=ex[k]||(ex[k]={roll:s.roll,name:'',ids:[]});e.ids.push(s.id);if(s.name&&!e.name)e.name=s.name;});});
+  var seen={};
+  parseStudents(text||'',base?base.students:[]).forEach(function(s){
+    var k=s.roll.toLowerCase();
+    if(seen[k]){P.dup++;return;}seen[k]=1;
+    var e=ex[k];
+    if(!e){P.add.push({roll:s.roll,name:s.name});return;}
+    if(s.auto){P.dup++;return;}
+    var nn=String(s.name||'').trim();
+    if(!nn){P.noName++;return;}
+    if(nn===e.name){P.same++;return;}
+    P.upd.push({roll:e.roll,name:nn,old:e.name,ids:e.ids});
   });
-  if(!list.length)return {count:0,skipped:skipped,error:skipped?'All entered roll numbers already exist in this section.':'No valid students to add.'};
-  var nm=(head+' · '+sec).slice(0,200);
-  var added=0,failed=[];
-  for(var i=0;i<list.length;i++){
-    var r=await sb.rpc('add_student',{p_section:nm,p_roll:list[i].roll,p_name:list[i].name||''});
-    if(r.error)failed.push(list[i].roll+': '+(r.error.message||'failed'));
-    else added++;
-  }
-  if(added>0)await loadAll();
-  return {count:added,skipped:skipped,error:failed.join('; ')};
+  return P;
 }
-function secBulkPreviewText(base,text){
-  if(!text||!text.trim())return 'Paste one student per line (e.g. "101, Ali Ahmed"). Existing roll numbers will be skipped.';
-  var typed=parseStudents(text,base?base.students:[]);
-  if(!typed.length)return 'No valid lines recognized yet.';
-  var seen={},toAdd=0,dup=0,have={};
-  (base?base.students:[]).forEach(function(s){have[s.roll.toLowerCase()]=true;});
-  typed.forEach(function(s){
-    var rk=s.roll.toLowerCase();
-    if(seen[rk]||have[rk])dup++;
-    else{seen[rk]=true;toAdd++;}
-  });
-  return toAdd+' student'+(toAdd===1?'':'s')+' will be added.'+(dup?' ('+dup+' duplicate/already present skipped)':'');
+async function bulkAddStudentsToSection(head,sec,text,onProgress){
+  var regs=regsOf(head,sec);
+  if(!regs.length)return {count:0,updated:0,skipped:0,error:'No registers in this section.'};
+  var P=secBulkPlan(regs,text),skipped=P.same+P.dup+P.noName;
+  if(!P.add.length&&!P.upd.length)return {count:0,updated:0,skipped:skipped,error:skipped?'Nothing to change: these students are already in this section with the same names.':'No students found to add.'};
+  var nm=(head+' · '+sec).slice(0,200);
+  var jobs=P.upd.map(function(u){return {kind:'upd',u:u,roll:u.roll,name:u.name};}).concat(P.add.map(function(a){return {kind:'add',roll:a.roll,name:a.name};}));
+  var added=0,updated=0,failed=[],prog=onProgress||function(){};
+  for(var i=0;i<jobs.length;i++){
+    var j=jobs[i];
+    prog({done:i,total:jobs.length,failed:failed.length,current:j});
+    var r=j.kind==='add'
+      ?await sb.rpc('add_student',{p_section:nm,p_roll:j.roll,p_name:j.name||''})
+      :await sb.from('students').update({name:j.name}).in('id',j.u.ids);
+    if(r.error)failed.push(j.roll+': '+(r.error.message||'failed'));
+    else if(j.kind==='add')added++;else updated++;
+  }
+  prog({done:jobs.length,total:jobs.length,failed:failed.length,current:null});
+  if(added||updated)await loadAll();
+  return {count:added,updated:updated,skipped:skipped,error:failed.join('; ')};
+}
+function secBulkProgLabel(p){
+  if(!p.total)return 'Preparing…';
+  if(p.done>=p.total)return 'Saved '+(p.total-p.failed)+' of '+p.total+'. Refreshing the list…';
+  return (p.current&&p.current.kind==='upd'?'Updating':'Adding')+' student '+(p.done+1)+' of '+p.total+(p.current?' — '+p.current.roll+(p.current.name?', '+p.current.name:''):'')+(p.failed?' ('+p.failed+' failed)':'');
+}
+function secBulkProgHtml(p){
+  var pct=p.total?Math.round(p.done/p.total*100):0;
+  return '<div id="secBulkProg" style="margin-top:8px">'+
+    '<div class="bar" role="progressbar" aria-label="Adding students" aria-valuemin="0" aria-valuemax="'+p.total+'" aria-valuenow="'+p.done+'"><i class="P" id="secBulkBar" style="width:'+pct+'%;transition:width .2s"></i></div>'+
+    '<p class="hint" id="secBulkProgTxt" aria-live="polite">'+esc(secBulkProgLabel(p))+'</p>'+
+  '</div>';
+}
+function secBulkProgUpdate(p){
+  ui.secM.bulkProg=p;
+  var bar=document.getElementById('secBulkBar'),txt=document.getElementById('secBulkProgTxt');
+  if(!bar||!txt)return render();
+  bar.style.width=(p.total?Math.round(p.done/p.total*100):0)+'%';
+  bar.parentNode.setAttribute('aria-valuenow',p.done);
+  txt.textContent=secBulkProgLabel(p);
+}
+function secBulkPreviewText(regs,text){
+  if(!text||!text.trim())return 'Paste one student per line (e.g. "101, Ali Ahmed"). New roll numbers are added; roll numbers already in this section get the pasted name.';
+  if(!regs||!regs.length)return '';
+  var P=secBulkPlan(regs,text),parts=[];
+  if(P.add.length)parts.push(P.add.length+' new student'+(P.add.length===1?'':'s')+' will be added');
+  if(P.upd.length)parts.push(P.upd.length+' existing student'+(P.upd.length===1?'':'s')+' will get a new name'+(P.upd.length<=3?' ('+P.upd.map(function(u){return u.roll+': '+(u.old||'no name')+' → '+u.name;}).join('; ')+')':''));
+  var left=[];
+  if(P.same)left.push(P.same+' already the same');
+  if(P.noName)left.push(P.noName+' already here with no name given');
+  if(P.dup)left.push(P.dup+' repeated or without a roll number');
+  if(!parts.length)return left.length?'Nothing to change ('+left.join(', ')+').':'No valid lines recognized yet.';
+  return parts.join('; ')+'.'+(left.length?' Left unchanged: '+left.join(', ')+'.':'');
 }
 function editStudentInSection(head,sec,oldRoll,newRoll,newName){
   var regs=regsOf(head,sec);
@@ -2128,15 +2316,21 @@ function viewSections(){
   if(S_sec.createOpen){
     var availHeads=progOptions.filter(function(hd){return fYear==='All'||hd.indexOf(fYear)===0;});
     if(!availHeads.length)availHeads=progOptions;
-    if(!S_sec.createHead&&availHeads.length)S_sec.createHead=availHeads[0];
+    /* Keep the saved program in step with what the dropdown shows: a program left over from another
+       year or filter is not in this list, and the browser would show the first option while saving the old one. */
+    if(availHeads.indexOf(S_sec.createHead)<0)S_sec.createHead=availHeads.indexOf(fProg)>=0?fProg:(availHeads[0]||'');
+    var cSubs=S_sec.createHead?classSubjects(S_sec.createHead):[];
+    var cb=S_sec.createBusy,dis=cb?' disabled':'';
     h+='<section class="card"><h3>Create new section</h3>'+
-      '<label class="lbl">Class / Program<select class="field" id="secCreateHead">'+
+      '<label class="lbl">Class / Program<select class="field" id="secCreateHead"'+dis+'>'+
       availHeads.map(function(hd){return '<option value="'+esc(hd)+'"'+(S_sec.createHead===hd?' selected':'')+'>'+esc(hd)+'</option>';}).join('')+
       '</select></label>'+
-      '<label class="lbl">Section name<input class="field" id="secCreateName" value="'+esc(S_sec.createName)+'" placeholder="e.g. M1, IP2, A, B" autocomplete="off"></label>'+
-      '<p class="hint">Creates a new section with all subject registers of that program. You can add students and assign multiple teachers right away.</p>'+
+      '<label class="lbl">Section name(s)<input class="field" id="secCreateName" value="'+esc(S_sec.createName)+'" placeholder="e.g. IP3  or  IP3, IP4, IP5" autocomplete="off"'+dis+'></label>'+
+      (cb?secCreateProgHtml(cb)
+        :'<p class="hint" id="secCreateWhere">'+secCreateWhereText(S_sec.createHead,S_sec.createName,cSubs)+'</p>')+
       (S_sec.createMsg?'<p class="hint warn" role="alert">'+esc(S_sec.createMsg)+'</p>':'')+
-      '<div class="row"><button class="btn primary" data-act="seccreate">Create section</button><button class="btn" data-act="seccreatecancel">Cancel</button></div>'+
+      '<div class="row">'+(cb?'<button class="btn primary busy" disabled><span class="spin" aria-hidden="true"></span>Creating section…</button>'
+        :'<button class="btn primary" data-act="seccreate">Create section</button><button class="btn" data-act="seccreatecancel">Cancel</button>')+'</div>'+
       '</section>';
   }
 
@@ -2144,14 +2338,17 @@ function viewSections(){
     h+='<section class="empty"><h2>No sections found</h2><p class="muted">'+(all.length?'No sections match the current filter. Try changing the Year or Program above.':'No sections created yet. Click "Create section" above.')+'</p></section>';
   }else{
     h+='<ul class="classes">'+list.map(function(s){
-      var tchs=s.teachers;
-      return '<li><button class="sec-card" data-act="secopen" data-k="'+esc(s.key)+'">'+
+      return '<li><div class="sec-card" role="button" tabindex="0" data-act="secopen" data-k="'+esc(s.key)+'" aria-label="Open '+esc(s.sec)+'">'+
         '<div class="sec-header"><h2 style="margin:0">'+esc(s.sec)+'</h2><span class="chip '+(s.studentsCount?'P':'')+'">'+s.studentsCount+' student'+(s.studentsCount===1?'':'s')+'</span></div>'+
         '<div class="cc-sub">'+esc(s.head)+' · '+s.regs.length+' subject register'+(s.regs.length===1?'':'s')+'</div>'+
-        '<div class="tchip-list" style="margin-top:4px">'+
-        (tchs.length?tchs.map(function(em){return '<span class="chip blue"> '+esc(teacherLabel(em))+'</span>';}).join(''):'<span class="chip L">No teachers assigned</span>')+
+        '<div class="subtch-list">'+secSubjectTeachers(s.regs).map(function(x){
+          return '<button type="button" class="subtch" data-act="subtch" data-cid="'+esc(x.cid)+'" aria-haspopup="dialog" title="Change the '+esc(x.subject)+' teacher">'+
+            '<span class="subtch-sub">'+esc(x.subject)+'</span>'+
+            (x.teachers.length?x.teachers.map(function(em){return '<span class="chip blue">'+esc(teacherLabel(em))+'</span>';}).join('')
+              :'<span class="chip L">No teacher</span>')+'</button>';
+        }).join('')+
         '</div>'+
-        '</button></li>';
+        '</div></li>';
     }).join('')+'</ul>';
   }
 
@@ -2175,44 +2372,68 @@ function viewSectionDetail(){
     '<div class="sec-header"><div><h3>'+esc(sec)+' Overview</h3><p class="hint">'+esc(head)+' · '+regs.length+' registers ('+esc(regs.map(function(r){return r.subject||'General';}).join(', '))+')</p></div>'+
     '<div class="row" style="gap:6px">'+
     '<button class="btn small" data-act="secrenameopen">Rename section</button>'+
+    '<button class="btn small" data-act="secdupopen">Duplicate section</button>'+
     '<button class="btn small danger" data-act="secdelopen">Delete section</button>'+
     '</div></div>';
+
+  if(S_sec.dupOpen){
+    var db=S_sec.dupBusy,dd=db?' disabled':'',dupSubs=regs.map(function(r){return r.subject||'General';});
+    var nT=secSubjectTeachers(regs).filter(function(x){return x.teachers.length;}).length;
+    var dP=secCreateParse(head,S_sec.dupName);
+    h+='<div class="card" style="margin-top:10px;background:var(--surface2)">'+
+      '<h3>Duplicate '+esc(sec)+'</h3>'+
+      '<p class="hint">Makes a new section in <b>'+esc(head)+'</b> with the same '+dupSubs.length+' subjects ('+esc(dupSubs.join(', '))+'). Attendance and exam marks are not copied.</p>'+
+      '<label class="lbl">New section name(s)<input class="field" id="secDupName" value="'+esc(S_sec.dupName)+'" placeholder="e.g. '+esc(sec.replace(/^Section /,''))+'-B  or  IP3, IP4" autocomplete="off"'+dd+'></label>'+
+      '<label class="chk"><input type="checkbox" id="secDupT"'+(S_sec.dupTeachers?' checked':'')+dd+'><span>Copy teachers ('+nT+' of '+dupSubs.length+' subjects have one)</span></label>'+
+      '<label class="chk"><input type="checkbox" id="secDupS"'+(S_sec.dupStudents?' checked':'')+dd+'><span>Copy students ('+students.length+'). They will then be in both sections.</span></label>'+
+      (db?secCreateProgHtml(db):(dP.exist.length?'<p class="hint warn">Already exist, will be skipped: '+esc(dP.exist.join(', '))+'.</p>':''))+
+      (S_sec.dupMsg?'<p class="hint warn" role="alert">'+esc(S_sec.dupMsg)+'</p>':'')+
+      '<div class="row" style="margin-top:8px">'+(db?'<button class="btn primary small busy" disabled><span class="spin" aria-hidden="true"></span>Duplicating…</button>'
+        :'<button class="btn primary small" data-act="secdupdo">Duplicate</button><button class="btn small" data-act="secdupcancel">Cancel</button>')+'</div>'+
+      '</div>';
+  }
 
   if(S_sec.renameOpen){
     h+='<div class="card" style="margin-top:10px;background:var(--surface2)">'+
       '<h3>Rename '+esc(sec)+'</h3>'+
-      '<label class="lbl">New section name<input class="field" id="secRenameVal" value="'+esc(S_sec.renameVal||sec.replace(/^Section /,''))+'" placeholder="e.g. M2" autocomplete="off"></label>'+
+      '<label class="lbl">New section name<input class="field" id="secRenameVal" value="'+esc(S_sec.renameVal||sec.replace(/^Section /,''))+'" placeholder="e.g. M2" autocomplete="off"'+(S_sec.renameBusy?' disabled':'')+'></label>'+
       (S_sec.renameMsg?'<p class="hint warn" role="alert">'+esc(S_sec.renameMsg)+'</p>':'')+
-      '<div class="row"><button class="btn primary small" data-act="secrenamesave">Save</button><button class="btn small" data-act="secrenamecancel">Cancel</button></div>'+
+      '<div class="row">'+(S_sec.renameBusy
+        ?'<button class="btn primary small busy" disabled aria-live="polite"><span class="spin" aria-hidden="true"></span>'+esc(S_sec.renameBusy)+'</button>'
+        :'<button class="btn primary small" data-act="secrenamesave">Save</button><button class="btn small" data-act="secrenamecancel">Cancel</button>')+'</div>'+
       '</div>';
   }
 
   if(S_sec.delConfirm){
     h+='<div class="card warn" style="margin-top:10px;border-color:var(--af)">'+
       '<h3>Delete '+esc(sec)+'?</h3>'+
-      '<p class="hint">Deleting this section archives its '+regs.length+' subject registers. All student rosters and attendance history are kept safe and can be restored if needed.</p>'+
-      '<div class="row"><button class="btn danger small armed" data-act="secdeldo">Yes, delete section</button><button class="btn small" data-act="secdelcancel">Cancel</button></div>'+
+      '<p class="hint">The section is removed from all lists, but nothing is erased: its '+regs.length+' subject registers are archived with every student, all attendance and all exam marks kept in the database, so it can be restored.</p>'+
+      (S_sec.delMsg?'<p class="hint warn" role="alert">'+esc(S_sec.delMsg)+'</p>':'')+
+      '<div class="row">'+(S_sec.delBusy
+        ?'<button class="btn danger small armed busy" disabled aria-live="polite"><span class="spin" aria-hidden="true"></span>'+esc(S_sec.delBusy)+'</button>'
+        :'<button class="btn danger small armed" data-act="secdeldo">Yes, delete section</button><button class="btn small" data-act="secdelcancel">Cancel</button>')+'</div>'+
       '</div>';
   }
   h+='</section>';
 
   h+='<section class="card">'+
-    '<div class="sec-header"><div><h3>Assigned Teachers</h3><p class="hint">Multiple teachers can be assigned to this section. All assigned teachers can take attendance.</p></div>'+
-    (!S_sec.tPickOpen?'<button class="btn small primary icobtn" data-act="sectpickopen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v8M8 12h8"/></svg>Assign teachers</button>':'')+
+    '<div class="sec-header"><div><h3>Subjects &amp; teachers</h3><p class="hint">Each subject of '+esc(sec)+' with the teacher who takes its attendance. Use Change or Assign to set a teacher.</p></div>'+
+    (!S_sec.tPickOpen?'<button class="btn small primary icobtn" data-act="sectpickopen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v8M8 12h8"/></svg>Assign teacher</button>':'')+
     '</div>';
 
   if(S_sec.tPickOpen){
-    var availTchs=(ui.tp.list||[]).filter(function(x){return x.email&&tchs.indexOf(x.email)<0;});
+    var availTchs=(ui.tp.list||[]).filter(function(x){return x.email;});
     h+='<div class="card" style="margin-top:10px;background:var(--surface2)">'+
-      '<h3>Assign teachers to '+esc(sec)+'</h3>'+
-      '<p class="hint">Select one or more teachers to assign to all '+regs.length+' subject registers of this section.</p>';
+      '<h3>Assign a teacher to '+esc(sec)+'</h3>'+
+      '<p class="hint">Choose one teacher, then the subject they teach in this section.</p>';
     if(!availTchs.length){
       h+='<p class="muted">All listed teachers are already assigned to this section, or no teachers with email logins exist.</p>';
     }else{
-      h+='<div class="checks" style="max-height:220px;overflow-y:auto;padding:4px 0">'+
+      h+='<input class="field" type="search" id="secTQ" placeholder="Type a name or department to filter…" autocomplete="off" aria-label="Filter teachers" style="margin-bottom:6px">'+
+        '<div class="checks" id="secTList" style="max-height:220px;overflow-y:auto;padding:4px 0">'+
         availTchs.map(function(tc){
           var isSel=!!S_sec.selectedTids[tc.email];
-          return '<label class="chk" style="width:100%"><input type="checkbox" data-act="sectchchk" data-em="'+esc(tc.email)+'"'+(isSel?' checked':'')+'><span><b>'+esc(tc.name||tc.email)+'</b> · <span class="hint">'+esc(tc.department||'General')+' ('+esc(tc.email)+')</span></span></label>';
+          return '<label class="chk" style="width:100%" data-q="'+esc((String(tc.name||'')+' '+String(tc.department||'')+' '+tc.email).toLowerCase())+'"><input type="radio" name="secTPick" data-act="sectchchk" data-em="'+esc(tc.email)+'"'+(isSel?' checked':'')+'><span><b>'+esc(tc.name||tc.email)+'</b> · <span class="hint">'+esc(tc.department||'General')+' ('+esc(tc.email)+')</span></span></label>';
         }).join('')+'</div>';
     }
     var subOptions=regs.map(function(c){return c.subject;}).filter(Boolean);
@@ -2225,22 +2446,21 @@ function viewSectionDetail(){
       '</div>';
     if(S_sec.tMsg)h+='<p class="hint warn" role="alert">'+esc(S_sec.tMsg)+'</p>';
     h+='<div class="row" style="margin-top:8px">'+
-      '<button class="btn primary small" data-act="secassignsave"'+(!availTchs.length?' disabled':'')+'>Assign selected</button>'+
+      '<button class="btn primary small" data-act="secassignsave"'+(!availTchs.length?' disabled':'')+'>Assign teacher</button>'+
       '<button class="btn small" data-act="sectpickcancel">Cancel</button>'+
       '</div></div>';
   }
 
-  if(!tchs.length){
-    h+='<p class="muted">No teachers are currently assigned to this section.</p>';
-  }else{
-    h+='<ul class="list">'+tchs.map(function(em){
-      var tName=teacherLabel(em);
-      var tObj=(ui.tp.list||[]).filter(function(x){return x.email===em;})[0];
-      var dept=tObj&&tObj.department?tObj.department:'Teacher';
-      return '<li class="srow-edit" style="grid-template-columns:minmax(0,1fr) auto"><div><b>🧑‍🏫 '+esc(tName)+'</b><br><span class="hint">'+esc(dept)+' · '+esc(em)+'</span></div>'+
-        '<button class="btn small danger" data-act="secunassign" data-em="'+esc(em)+'">Remove</button></li>';
-    }).join('')+'</ul>';
-  }
+  var subTs=secSubjectTeachers(regs),noT=subTs.filter(function(x){return !x.teachers.length;}).length;
+  if(noT)h+='<p class="hint warn">'+noT+' of '+subTs.length+' subject'+(subTs.length===1?' has':'s have')+' no teacher.</p>';
+  h+='<ul class="list"><li class="srow-edit sthead subt-row" aria-hidden="true"><span>Subject</span><span>Teacher</span><span></span></li>'+subTs.map(function(x){
+    var who=x.teachers.length?x.teachers.map(function(em){
+      var tObj=(ui.tp.list||[]).filter(function(y){return String(y.email).toLowerCase()===String(em).toLowerCase();})[0];
+      return '<div><b>'+esc(teacherLabel(em))+'</b><br><span class="hint">'+esc(tObj&&tObj.department?tObj.department:'Teacher')+' · '+esc(em)+'</span></div>';
+    }).join(''):'<span class="chip L">No teacher</span>';
+    return '<li class="srow-edit subt-row"><b>'+esc(x.subject)+'</b><div class="stack" style="gap:6px">'+who+'</div>'+
+      '<button type="button" class="btn small'+(x.teachers.length?'':' primary')+'" data-act="subtch" data-cid="'+esc(x.cid)+'" aria-haspopup="dialog">'+(x.teachers.length?'Change':'Assign')+'</button></li>';
+  }).join('')+'</ul>';
   h+='</section>';
 
   h+='<section class="card">'+
@@ -2265,24 +2485,29 @@ function viewSectionDetail(){
   if(S_sec.bulkOpen){
     h+='<div class="card" style="margin-top:10px;background:var(--surface2)">'+
       '<h3>Bulk add students</h3>'+
-      '<p class="hint">Paste students one per line (e.g. "101, Muhammad Ali" or copy-pasted two columns from Excel/Google Sheets). Existing roll numbers are skipped.</p>'+
-      '<textarea class="field mono" id="secBulkIn" rows="6" placeholder="101, Muhammad Ali&#10;102, Usman Tariq">'+esc(S_sec.bulkText)+'</textarea>'+
-      '<p class="hint" id="secBulkPreview">'+esc(secBulkPreviewText(base,S_sec.bulkText))+'</p>'+
+      '<p class="hint">Paste students one per line (e.g. "101, Muhammad Ali" or copy-pasted two columns from Excel/Google Sheets). If a roll number is already in this section, that student&#39;s name is updated instead of adding them again.</p>'+
+      '<textarea class="field mono" id="secBulkIn" rows="6" placeholder="101, Muhammad Ali&#10;102, Usman Tariq"'+(S_sec.bulkProg?' disabled':'')+'>'+esc(S_sec.bulkText)+'</textarea>'+
+      (S_sec.bulkProg?secBulkProgHtml(S_sec.bulkProg):'<p class="hint" id="secBulkPreview">'+esc(secBulkPreviewText(regs,S_sec.bulkText))+'</p>')+
       (S_sec.stMsg?'<p class="hint warn" role="alert">'+esc(S_sec.stMsg)+'</p>':'')+
-      '<div class="row" style="margin-top:8px"><button class="btn primary small" data-act="secbulksave">Save students</button><button class="btn small" data-act="secbulkcancel">Cancel</button></div>'+
+      '<div class="row" style="margin-top:8px">'+
+        (S_sec.bulkProg?'<button class="btn primary small busy" disabled><span class="spin" aria-hidden="true"></span>Adding students…</button>'
+          :'<button class="btn primary small" data-act="secbulksave">Save students</button><button class="btn small" data-act="secbulkcancel">Cancel</button>')+
+      '</div>'+
       '</div>';
   }
 
   if(!students.length){
     h+='<p class="muted">No students in this section yet. Use "+ Add student" or "Bulk add / Paste" above.</p>';
   }else{
-    h+='<ul class="list">'+students.map(function(st){
+    var named=students.filter(function(s){return s.name;}).length;
+    if(named<students.length)h+='<p class="hint">'+(named?(students.length-named)+' of '+students.length+' students have no name yet.':'No names saved for these students yet.')+' Click <b>Edit</b> to add a name, or use <b>Bulk add / Paste</b> with "roll, name" lines.</p>';
+    h+='<ul class="list"><li class="srow-edit sthead" aria-hidden="true"><span>Roll</span><span>Student name</span><span></span></li>'+students.map(function(st){
       var isEd=S_sec.editRoll===st.roll,armed=S_sec.armedRoll===st.roll;
       if(isEd){
-        return '<li class="srow-edit" style="grid-template-columns:84px minmax(0,1fr) auto;gap:6px">'+
-          '<input class="r field mono" id="secEditRollVal" value="'+esc(S_sec.editRollVal)+'" placeholder="Roll">'+
-          '<input class="field" id="secEditNameVal" value="'+esc(S_sec.editNameVal)+'" placeholder="Name" dir="auto">'+
-          '<span class="row" style="gap:4px"><button class="btn small primary" data-act="secsteditsave">Save</button><button class="btn small" data-act="secsteditcancel">Cancel</button></span>'+
+        return '<li class="srow-edit stedit">'+
+          '<label class="lbl">Roll<input class="r field mono" id="secEditRollVal" value="'+esc(S_sec.editRollVal)+'" placeholder="Roll"></label>'+
+          '<label class="lbl">Student name<input class="field" id="secEditNameVal" value="'+esc(S_sec.editNameVal)+'" placeholder="Type the student name" dir="auto" maxlength="200"></label>'+
+          '<span class="row" style="gap:4px;align-self:end"><button class="btn small primary" data-act="secsteditsave">Save</button><button class="btn small" data-act="secsteditcancel">Cancel</button></span>'+
           '</li>';
       }
       if(armed){
@@ -2292,7 +2517,7 @@ function viewSectionDetail(){
           '<button class="btn small" data-act="secstrmcancel">Cancel</button></span>'+
           '</li>';
       }
-      return '<li class="srow-edit"><span class="roll">'+esc(st.roll)+'</span><span class="sname" dir="auto">'+esc(st.name||'—')+'</span>'+
+      return '<li class="srow-edit"><span class="roll">'+esc(st.roll)+'</span>'+(st.name?'<span class="sname" dir="auto">'+esc(st.name)+'</span>':'<span class="muted">No name</span>')+
         '<span class="row" style="gap:4px"><button class="btn small" data-act="secstedit" data-r="'+esc(st.roll)+'">Edit</button>'+
         '<button class="btn small danger" data-act="secstrm" data-r="'+esc(st.roll)+'">Remove</button></span>'+
         '</li>';
@@ -2449,8 +2674,8 @@ function viewTeacherPage(){
 }
 function teacherRow(r,edit,regs){
   var P=ui.tp,open=P.open===r.key,on=r.regs.length>0;
-  var s='<li class="'+(on?'t-on':'t-off')+'"><div class="trow"><span class="avatar" aria-hidden="true">'+esc(initialOf(tName(r)))+'</span><span style="flex:1;min-width:0"><b>'+esc(tName(r))+'</b>'+(r.qual?' <span class="hint">('+esc(r.qual)+')</span>':'')+(r.unlisted?' <span class="chip">Not in list</span>':'')+
-    '<br><span class="hint" style="overflow-wrap:anywhere">'+(r.dept?esc(r.dept)+' · ':'')+(r.des?esc(r.des)+' · ':'')+(r.email?esc(r.email):'<span class="nologin">No login yet</span>')+'</span></span>'+
+  var s='<li class="'+(on?'t-on':'t-off')+'"><div class="trow"><span class="avatar" aria-hidden="true">'+esc(initialOf(tName(r)))+'</span><button type="button" class="trow-main" data-act="tpclick" data-k="'+esc(r.key)+'"'+(edit&&r.id?' data-id="'+esc(r.id)+'" title="Edit '+esc(tName(r))+'"':'')+'><b>'+esc(tName(r))+'</b>'+(r.qual?' <span class="hint">('+esc(r.qual)+')</span>':'')+(r.unlisted?' <span class="chip">Not in list</span>':'')+
+    '<br><span class="hint" style="overflow-wrap:anywhere">'+(r.dept?esc(r.dept)+' · ':'')+(r.des?esc(r.des)+' · ':'')+(r.email?esc(r.email):'<span class="nologin">No login yet</span>')+'</span></button>'+
     (on?'<span class="chip P">Assigned · '+r.regs.length+' register'+(r.regs.length===1?'':'s')+'</span>':'<span class="chip L">Not assigned</span>')+
     '<button class="btn small" data-act="tpopen" data-k="'+esc(r.key)+'" aria-expanded="'+open+'">'+(open?'Close':edit?'Manage':'View')+'</button></div>';
   if(!open)return s+'</li>';
@@ -2468,26 +2693,7 @@ function teacherRow(r,edit,regs){
       (P.lmsg?'<p class="hint warn" role="alert">'+esc(P.lmsg)+'</p>':'')+
       '<div class="row"><button class="btn primary small" data-act="tplogin" data-id="'+esc(r.id)+'"'+(P.busy?' disabled':'')+'>'+(P.busy?'Creating…':'Create login')+'</button></div></div>';
   }
-  if(edit&&r.email){
-    var allSecs=allSections();
-    var curSecK=P.secK||(allSecs.length?allSecs[0].key:'');
-    var curSecObj=allSecs.filter(function(s){return s.key===curSecK;})[0]||null;
-    var curSubs=curSecObj?curSecObj.regs.map(function(reg){return reg.subject;}).filter(Boolean):[];
-    s+='<div class="assignbox"><h3>Assign to section</h3>';
-    s+='<div class="row" style="align-items:flex-end">'+
-      '<label class="lbl" style="flex:2;min-width:200px">Section<select class="field" id="tpSecSel">'+
-      allSecs.map(function(sec){
-        return '<option value="'+esc(sec.key)+'"'+(curSecK===sec.key?' selected':'')+'>'+esc(sec.head+' · '+sec.sec)+'</option>';
-      }).join('')+'</select></label>'+
-      '<label class="lbl" style="flex:1;min-width:160px">Subject<select class="field" id="tpSubSel"><option value="">All subjects (default)</option>'+
-      curSubs.map(function(sub){
-        return '<option value="'+esc(sub)+'"'+(P.subSel===sub?' selected':'')+'>'+esc(sub)+'</option>';
-      }).join('')+'</select></label>'+
-      '<label class="lbl" style="flex:1;min-width:140px">From<input class="field mono" id="tpFrom" type="date" value="'+esc(P.from||todayISO())+'"></label>'+
-      '<button class="btn primary" data-act="tpassign" data-em="'+esc(r.email)+'">Assign</button></div>'+
-      (ui.asg.msg?'<p class="hint warn" role="alert">'+esc(ui.asg.msg)+'</p>':'')+
-      '<p class="hint">Assigns '+esc(tName(r))+' to the selected section or subject. Skips registers where already assigned.</p></div>';
-  }
+  if(edit&&r.email)s+='<p class="hint">To give '+esc(tName(r))+' a subject, open <button type="button" class="linkbtn" data-act="nav" data-v="sections">Sections</button> and click the subject on the section card.</p>';
   if(edit&&r.id)s+='<div class="row"><button class="btn small danger'+(P.armed===r.key?' armed':'')+'" data-act="tpremove" data-k="'+esc(r.key)+'">'+(P.armed===r.key?'Tap again to remove':'Remove from list')+'</button></div>';
   return s+'</div></li>';
 }
@@ -3131,6 +3337,7 @@ document.addEventListener('click',async function(e){
   var act=t.getAttribute('data-act'),c=ui.cid?cls():null;
   switch(act){
     case 'stuinfo':stuInfoOpen(t.getAttribute('data-cid'),t.getAttribute('data-r'));break;
+    case 'subtch':{var sameC=stMenu&&stMenu.dataset.cid===t.getAttribute('data-cid');subTchClose();if(!sameC)subTchOpen(t.getAttribute('data-cid'),t);break;}
     case 'signin':signIn();break;
     case 'applytotals':if(c&&isMgr())applyTotals(c);break;
     case 'canceltotals':ui.imp=null;render();break;
@@ -3157,6 +3364,11 @@ document.addEventListener('click',async function(e){
     case 'reload':startLoad();break;
     case 'home':ui.view=ui.lastTop||'home';ui.confirm=null;render();break;
     case 'nav':goNav(t.getAttribute('data-v'),true);break;
+    case 'sections':{ /* back from a section's page to the Sections list */
+      if(typeof subTchClose==='function')subTchClose();
+      ui.secM.openSec='';ui.secM.tPickOpen=false;ui.secM.stAddOpen=false;ui.secM.bulkOpen=false;ui.secM.renameOpen=false;ui.secM.delConfirm=false;ui.secM.editRoll=null;ui.secM.armedRoll=null;
+      if(!ui.secM.dupBusy){ui.secM.dupOpen=false;ui.secM.dupMsg='';}
+      ui.view='sections';window.scrollTo(0,0);render();break;}
     case 'tog':{var tk=t.getAttribute('data-k'),cur=t.getAttribute('aria-expanded')==='true';(ui.open||(ui.open={}))[tk]=!cur;render();break;}
     case 'togall':{var tv=t.getAttribute('data-v')==='1';ui.open=ui.open||{};document.querySelectorAll('[data-act=tog]').forEach(function(b){ui.open[b.getAttribute('data-k')]=tv;});
       activeClasses().forEach(function(cc){var sp=splitName(cc.name);ui.open['h|'+sp.head]=tv;ui.open['s|'+sp.head+'|'+sp.sec]=tv;});
@@ -3199,33 +3411,20 @@ document.addEventListener('click',async function(e){
     case 'tplogin':{var lid=t.getAttribute('data-id');ui.tp.busy=true;ui.tp.lmsg='';render();
       setTeacherLogin(lid,ui.tp.lEmail,ui.tp.lPass==null?'123456':ui.tp.lPass).then(function(res){ui.tp.busy=false;var x=tById(lid);toast(res==='created'?'Login created for '+(x?x.name:'teacher')+'.':'Linked to their existing login.');render();},function(e){ui.tp.busy=false;ui.tp.lmsg=e.message;render();});break;}
     case 'tpadd':addTeacher();break;
+    case 'tpclick':{
+      /* Clicking a teacher opens them with the edit form ready; clicking the same one again closes it. */
+      var ck=t.getAttribute('data-k'),cid2=t.getAttribute('data-id'),cx=cid2?tById(cid2):null;
+      if(ui.tp.open===ck&&(!cx||(ui.tp.edit&&ui.tp.edit.id===cx.id))){ui.tp.open='';ui.tp.edit=null;ui.tp.emsg='';render();break;}
+      ui.tp.open=ck;ui.tp.cid='';ui.tp.armed='';ui.tp.lmsg='';ui.tp.lEmail='';ui.tp.lPass='123456';ui.asg.msg='';ui.tp.emsg='';
+      ui.tp.edit=cx?{id:cx.id,name:cx.name||'',dept:cx.department||'',des:normDes(cx.designation),qual:cx.qualification||''}:null;
+      render();
+      var ten=document.getElementById('teName');if(ten){ten.focus();ten.select();ten.scrollIntoView({block:'center',behavior:'smooth'});}
+      break;}
     case 'teedit':{var ex=tById(t.getAttribute('data-id'));if(ex){ui.tp.edit={id:ex.id,name:ex.name||'',dept:ex.department||'',des:normDes(ex.designation),qual:ex.qualification||''};ui.tp.emsg='';render();}break;}
     case 'tesave':saveTeacherEdit(t.getAttribute('data-id'));break;
     case 'tecancel':ui.tp.edit=null;ui.tp.emsg='';render();break;
     case 'tpaddopen':ui.tp.addOpen=true;ui.tp.msg='';render();var tn=document.getElementById('tpName');if(tn)tn.focus();break;
     case 'tpaddclose':ui.tp.addOpen=false;ui.tp.msg='';render();break;
-    case 'tpassign':{
-      var tx=tById(ui.tp.open);
-      var em=(tx&&tx.email)||t.getAttribute('data-em')||'';
-      if(!em){ui.asg.msg='This teacher needs a login first.';render();break;}
-      var allSecs=allSections();
-      var curSecK=ui.tp.secK||(allSecs.length?allSecs[0].key:'');
-      if(!curSecK){ui.asg.msg='Choose a section first.';render();break;}
-      var parts=curSecK.split('|');
-      var secName=(parts[0]+' · '+parts[1]).slice(0,200);
-      var fromD=ui.tp.from||todayISO();
-      var sub=ui.tp.subSel?[ui.tp.subSel]:null;
-      ui.asg.msg='';
-      try{
-        var r=await sb.rpc('assign_teacher',{p_section:secName,p_email:em.toLowerCase().trim(),p_from:fromD,p_subjects:sub});
-        if(r.error)throw r.error;
-        toast('Assigned '+teacherLabel(em)+' to '+parts[1]+(ui.tp.subSel?' ('+ui.tp.subSel+')':'')+'.');
-        await loadAll();
-      }catch(e){
-        console.error(e);
-        ui.asg.msg=e.message||'Could not assign teacher.';
-      }
-      render();break;}
     case 'tpremove':{var tr=t.getAttribute('data-k');
       if(ui.tp.armed!==tr){ui.tp.armed=tr;render();break;}
       ui.tp.armed='';removeTeacher(tr);break;}
@@ -3389,45 +3588,112 @@ document.addEventListener('click',async function(e){
     case 'secopen':{
       ui.secM.openSec=t.getAttribute('data-k');
       ui.secM.renameOpen=false;ui.secM.delConfirm=false;ui.secM.stAddOpen=false;
+      if(!ui.secM.dupBusy){ui.secM.dupOpen=false;ui.secM.dupMsg='';ui.secM.dupName='';}
       ui.secM.bulkOpen=false;ui.secM.tPickOpen=false;ui.secM.editRoll=null;ui.secM.armedRoll=null;
       ui.view='sectiondetail';window.scrollTo(0,0);render();break;}
-    case 'seccreateopen':ui.secM.createOpen=!ui.secM.createOpen;ui.secM.createMsg='';render();break;
+    case 'seccreateopen':
+      ui.secM.createOpen=!ui.secM.createOpen;ui.secM.createMsg='';
+      /* Start on the program the list is filtered to. */
+      if(ui.secM.createOpen&&ui.secM.filterProg&&ui.secM.filterProg!=='all')ui.secM.createHead=ui.secM.filterProg;
+      render();if(ui.secM.createOpen){var scn=document.getElementById('secCreateName');if(scn)scn.focus();}
+      break;
     case 'seccreatecancel':ui.secM.createOpen=false;ui.secM.createMsg='';render();break;
     case 'seccreate':{
-      var cErr=await createSectionInProgram(ui.secM.createHead,ui.secM.createName);
-      if(cErr){ui.secM.createMsg=cErr;render();}
-      else{
-        var scV=ui.secM.createName.trim().replace(/^section\s+/i,'');
-        toast('Section '+scV+' created.');
+      if(ui.secM.createBusy)break;
+      ui.secM.createMsg='';ui.secM.createBusy={n:0,text:'Checking…'};render();
+      var cRes,hdC=ui.secM.createHead;
+      try{cRes=await createSectionsInProgram(hdC,ui.secM.createName,function(p){ui.secM.createBusy=p;render();});}
+      catch(eC){console.error(eC);cRes={made:[],failed:[],skipped:[],error:'Could not create the sections. Check your connection and try again.'};}
+      finally{ui.secM.createBusy=null;}
+      var mk=cRes.made,skipNote=cRes.skipped.length?' Skipped (already exist): '+cRes.skipped.join(', ')+'.':'';
+      if(!mk.length){
+        ui.secM.createMsg=cRes.error+(cRes.error.indexOf('Already in')===0?'':skipNote);render();
+        var scn2=document.getElementById('secCreateName');if(scn2)scn2.focus();
+      }else if(cRes.failed.length){
+        /* Some made, some failed: keep the form open with only the failed names, so they can be retried. */
+        toast(mk.length+' created: '+mk.join(', ')+'.');
+        ui.secM.createName=cRes.failed.map(function(f){return f.split(':')[0].replace(/^Section /,'');}).join(', ');
+        ui.secM.createMsg='Could not create: '+cRes.error+skipNote;ui.secM.filterProg=hdC;render();
+      }else if(mk.length===1&&!cRes.skipped.length){
+        toast(mk[0]+' created in '+hdC+' with '+regsOf(hdC,mk[0]).length+' subject registers. Add students and teachers below.');
         ui.secM.createOpen=false;ui.secM.createName='';ui.secM.createMsg='';
-        ui.secM.openSec=ui.secM.createHead+'|Section '+scV;
+        ui.secM.openSec=hdC+'|'+mk[0];
         ui.view='sectiondetail';render();
+      }else{
+        /* Several made: stay on the list, filtered to that program, so they can all be seen. */
+        toast(mk.length+' section'+(mk.length===1?'':'s')+' created in '+hdC+': '+mk.map(function(s){return s.replace(/^Section /,'');}).join(', ')+'.'+skipNote);
+        ui.secM.createOpen=false;ui.secM.createName='';ui.secM.createMsg='';ui.secM.filterProg=hdC;render();
       }
       break;}
     case 'secrenameopen':ui.secM.renameOpen=true;ui.secM.renameVal='';ui.secM.renameMsg='';render();break;
     case 'secrenamecancel':ui.secM.renameOpen=false;ui.secM.renameMsg='';render();break;
     case 'secrenamesave':{
+      if(ui.secM.renameBusy)break;
       var pRn=ui.secM.openSec.split('|'),hdRn=pRn[0],scRn=pRn[1];
-      var rnErr=await renameSection(hdRn,scRn,ui.secM.renameVal);
-      if(rnErr){ui.secM.renameMsg=rnErr;render();}
+      /* Use what the box shows: it starts filled with the current name, which is not in renameVal until typed over. */
+      var rnIn=document.getElementById('secRenameVal');if(rnIn)ui.secM.renameVal=rnIn.value;
+      ui.secM.renameMsg='';ui.secM.renameBusy='Renaming…';render();
+      var rnErr;
+      try{rnErr=await renameSection(hdRn,scRn,ui.secM.renameVal,function(txt){ui.secM.renameBusy=txt;render();});}
+      catch(eRn){console.error(eRn);rnErr='Could not rename the section. Check your connection and try again.';}
+      finally{ui.secM.renameBusy='';}
+      if(rnErr){ui.secM.renameMsg=rnErr;render();var rn2=document.getElementById('secRenameVal');if(rn2)rn2.focus();}
       else{
         var newV='Section '+ui.secM.renameVal.trim().replace(/^section\s+/i,'');
-        toast(scRn+' renamed to '+newV+'.');
+        if(newV!==scRn)toast(scRn+' renamed to '+newV+'.');
         ui.secM.openSec=hdRn+'|'+newV;
         ui.secM.renameOpen=false;ui.secM.renameMsg='';render();
       }
       break;}
-    case 'secdelopen':ui.secM.delConfirm=true;render();break;
-    case 'secdelcancel':ui.secM.delConfirm=false;render();break;
-    case 'secdeldo':{
-      var pDl=ui.secM.openSec.split('|'),hdDl=pDl[0],scDl=pDl[1];
+    case 'secdelopen':ui.secM.delConfirm=true;ui.secM.delMsg='';ui.secM.dupOpen=false;render();break;
+    case 'secdupopen':{
+      ui.secM.dupOpen=true;ui.secM.dupMsg='';ui.secM.renameOpen=false;ui.secM.delConfirm=false;render();
+      var dni=document.getElementById('secDupName');if(dni)dni.focus();break;}
+    case 'secdupcancel':ui.secM.dupOpen=false;ui.secM.dupMsg='';render();break;
+    case 'secdupdo':{
+      if(ui.secM.dupBusy)break;
+      var pDp=ui.secM.openSec.split('|'),hdDp=pDp[0],scDp=pDp[1],srcRegs=regsOf(hdDp,scDp);
+      if(!srcRegs.length)break;
+      var srcSubs=srcRegs.map(function(r){return r.subject||'General';});
+      var srcT=secSubjectTeachers(srcRegs).filter(function(x){return x.teachers.length;});
+      var srcS=(srcRegs[0].students||[]).map(function(s){return {roll:s.roll,name:s.name||''};});
+      var wantT=ui.secM.dupTeachers,wantS=ui.secM.dupStudents;
+      ui.secM.dupMsg='';ui.secM.dupBusy={n:0,total:1,text:'Checking…'};render();
+      var dRes;
       try{
-        await deleteSection(hdDl,scDl);
-        toast(scDl+' deleted. Students and attendance are safely kept in archive.');
-        ui.secM.delConfirm=false;ui.secM.openSec='';ui.view='sections';
+        dRes=await createSectionsInProgram(hdDp,ui.secM.dupName,function(p){ui.secM.dupBusy=p;render();},{subs:srcSubs,after:async function(sec,say){
+          var nm=(hdDp+' · '+sec).slice(0,200),k,r;
+          if(wantT)for(k=0;k<srcT.length;k++){
+            say('copying teachers ('+(k+1)+' of '+srcT.length+')…');
+            for(var e=0;e<srcT[k].teachers.length;e++){r=await sb.rpc('assign_teacher',{p_section:nm,p_email:String(srcT[k].teachers[e]).toLowerCase(),p_from:todayISO(),p_subjects:[srcT[k].subject]});if(r.error)throw r.error;}
+          }
+          if(wantS)for(k=0;k<srcS.length;k++){
+            if(k%5===0)say('copying students ('+(k+1)+' of '+srcS.length+')…');
+            r=await sb.rpc('add_student',{p_section:nm,p_roll:srcS[k].roll,p_name:srcS[k].name});if(r.error)throw r.error;
+          }
+        }});
+      }catch(eD){console.error(eD);dRes={made:[],failed:[],skipped:[],error:'Could not duplicate. Check your connection and try again.'};}
+      finally{ui.secM.dupBusy=null;}
+      if(!dRes.made.length){ui.secM.dupMsg=dRes.error;render();break;}
+      var extra=(wantT&&srcT.length?' with teachers':'')+(wantS&&srcS.length?(wantT&&srcT.length?' and ':' with ')+srcS.length+' students':'');
+      toast('Duplicated '+scDp+' as '+dRes.made.join(', ')+extra+'.'+(dRes.skipped.length?' Skipped (already exist): '+dRes.skipped.join(', ')+'.':''));
+      if(dRes.failed.length){ui.secM.dupMsg='Problems: '+dRes.error;ui.secM.dupName='';render();break;}
+      ui.secM.dupOpen=false;ui.secM.dupName='';ui.secM.dupMsg='';
+      if(dRes.made.length===1){ui.secM.openSec=hdDp+'|'+dRes.made[0];window.scrollTo(0,0);}
+      render();break;}
+    case 'secdelcancel':ui.secM.delConfirm=false;ui.secM.delMsg='';render();break;
+    case 'secdeldo':{
+      if(ui.secM.delBusy)break;
+      var pDl=ui.secM.openSec.split('|'),hdDl=pDl[0],scDl=pDl[1],nDl=regsOf(hdDl,scDl).length;
+      ui.secM.delMsg='';
+      try{
+        await deleteSection(hdDl,scDl,function(txt){ui.secM.delBusy=txt;render();});
+        ui.secM.delBusy='';
+        toast(scDl+' deleted ('+nDl+' subject register'+(nDl===1?'':'s')+' archived). Students, attendance and exam marks are kept.');
+        ui.secM.delConfirm=false;ui.secM.openSec='';ui.view='sections';window.scrollTo(0,0);
       }catch(e){
-        console.error(e);
-        toast('Could not delete section: '+(e.message||''));
+        console.error(e);ui.secM.delBusy='';
+        ui.secM.delMsg='Could not delete the section: '+(e.message||'check your connection and try again.');
       }
       render();break;}
     case 'secstaddopen':ui.secM.stAddOpen=true;ui.secM.bulkOpen=false;ui.secM.stMsg='';render();break;
@@ -3445,13 +3711,21 @@ document.addEventListener('click',async function(e){
     case 'secbulkcancel':ui.secM.bulkOpen=false;ui.secM.stMsg='';render();break;
     case 'secbulksave':{
       var pBk=ui.secM.openSec.split('|'),hdBk=pBk[0],scBk=pBk[1];
-      var bRes=await bulkAddStudentsToSection(hdBk,scBk,ui.secM.bulkText);
+      if(ui.secM.bulkProg)break;
+      ui.secM.stMsg='';ui.secM.bulkProg={done:0,total:0,failed:0,current:null};render();
+      var bRes;
+      try{bRes=await bulkAddStudentsToSection(hdBk,scBk,ui.secM.bulkText,secBulkProgUpdate);}
+      catch(eBk){console.error(eBk);bRes={count:0,skipped:0,error:'Could not add students. Check your connection and try again.'};}
+      finally{ui.secM.bulkProg=null;}
+      var bDone=[];
+      if(bRes.count)bDone.push(bRes.count+' added');
+      if(bRes.updated)bDone.push(bRes.updated+' updated');
       if(bRes.error){
-        ui.secM.stMsg=(bRes.count?'Added '+bRes.count+' students. ':'')+bRes.error;
-        if(bRes.count)toast('Added '+bRes.count+' students with errors: '+bRes.error);
+        ui.secM.stMsg=(bDone.length?bDone.join(', ')+'. ':'')+bRes.error;
+        if(bDone.length)toast('Students '+bDone.join(', ')+', with errors: '+bRes.error);
         render();
       }else{
-        toast(bRes.count+' student'+(bRes.count===1?'':'s')+' added.'+(bRes.skipped?' ('+bRes.skipped+' duplicates skipped)':''));
+        toast('Students '+bDone.join(', ')+'.'+(bRes.skipped?' ('+bRes.skipped+' left unchanged)':''));
         ui.secM.bulkText='';ui.secM.bulkOpen=false;ui.secM.stMsg='';render();
       }
       break;}
@@ -3488,17 +3762,18 @@ document.addEventListener('click',async function(e){
     case 'sectpickcancel':ui.secM.tPickOpen=false;ui.secM.selectedTids={};ui.secM.subSel='';ui.secM.tMsg='';render();break;
     case 'sectchchk':{
       var chkEm=t.getAttribute('data-em');
+      ui.secM.selectedTids={};
       if(t.checked)ui.secM.selectedTids[chkEm]=true;
-      else delete ui.secM.selectedTids[chkEm];
       break;}
     case 'secassignsave':{
       var emails=Object.keys(ui.secM.selectedTids).filter(function(em){return ui.secM.selectedTids[em];});
-      if(!emails.length){ui.secM.tMsg='Select at least one teacher.';render();break;}
+      if(!emails.length){ui.secM.tMsg='Choose a teacher.';render();break;}
+      emails=emails.slice(0,1);
       var pAsg=ui.secM.openSec.split('|'),hdAsg=pAsg[0],scAsg=pAsg[1];
       var subSel=ui.secM.subSel?[ui.secM.subSel]:null;
       try{
         await assignTeachersToSection(hdAsg,scAsg,emails,ui.secM.tFrom,subSel);
-        toast('Assigned '+emails.length+' teacher'+(emails.length===1?'':'s')+' to '+scAsg+(ui.secM.subSel?' ('+ui.secM.subSel+')':'')+'.');
+        toast('Assigned '+teacherLabel(emails[0])+' to '+scAsg+(ui.secM.subSel?' ('+ui.secM.subSel+')':'')+'.');
         ui.secM.tPickOpen=false;ui.secM.selectedTids={};ui.secM.subSel='';ui.secM.tMsg='';
       }catch(e){
         console.error(e);
@@ -3519,6 +3794,9 @@ document.addEventListener('click',async function(e){
   }
 });
 document.addEventListener('keydown',function(e){
+  if(e.key==='Enter'&&e.target&&e.target.id==='secRenameVal'&&!ui.secM.renameBusy){e.preventDefault();var srb=document.querySelector('[data-act="secrenamesave"]');if(srb)srb.click();}
+  if(e.key==='Enter'&&e.target&&e.target.id==='secDupName'&&!ui.secM.dupBusy){e.preventDefault();var sdb=document.querySelector('[data-act="secdupdo"]');if(sdb)sdb.click();}
+  if(e.key==='Enter'&&e.target&&e.target.id==='secCreateName'&&!ui.secM.createBusy){e.preventDefault();var scb=document.querySelector('[data-act="seccreate"]');if(scb)scb.click();}
   if(e.key==='Enter'&&e.target&&e.target.id==='subIn'&&ui.draft){e.preventDefault();addSubject();}
   if(e.key==='Enter'&&e.target&&e.target.id==='pgSubIn'&&ui.pg){e.preventDefault();pgAddSubs();}
   if(e.key==='Enter'&&e.target&&e.target.id==='pgName'&&ui.pg){e.preventDefault();pgSave();}
@@ -3583,16 +3861,28 @@ document.addEventListener('input',function(e){
       if(gi){gi.textContent=gres.msg;gi.className='hint'+(gres.error?' warn':'');}
       break;}
     case 'addIn':{ui.addText=t.value;var c=cls(),el2=document.getElementById('addCount');if(c&&el2)el2.textContent=t.value.trim()?parseStudents(t.value,c.students).length+' to add.':'Pasting two columns from Excel or Sheets works too.';}break;
-    case 'secCreateName':ui.secM.createName=t.value;break;
+    case 'secDupName':ui.secM.dupName=t.value;break;
+    case 'secCreateName':{
+      ui.secM.createName=t.value;
+      var cw=document.getElementById('secCreateWhere');
+      if(cw)cw.innerHTML=secCreateWhereText(ui.secM.createHead,t.value,ui.secM.createHead?classSubjects(ui.secM.createHead):[]);
+      break;}
     case 'secRenameVal':ui.secM.renameVal=t.value;break;
     case 'secStRoll':ui.secM.stRoll=t.value;break;
     case 'secStName':ui.secM.stName=t.value;break;
+    case 'secTQ':{
+      var wq=t.value.trim().toLowerCase().split(/\s+/).filter(Boolean),anyT=0;
+      document.querySelectorAll('#secTList label[data-q]').forEach(function(l){var ok=wq.every(function(w){return l.getAttribute('data-q').indexOf(w)>=0;});l.style.display=ok?'':'none';if(ok)anyT++;});
+      var nt=document.getElementById('secTNone');
+      if(!anyT&&!nt){nt=document.createElement('p');nt.id='secTNone';nt.className='muted';document.getElementById('secTList').appendChild(nt);}
+      if(nt){nt.textContent=anyT?'':'No teacher matches “'+t.value.trim()+'”.';nt.style.display=anyT?'none':'';}
+      break;}
     case 'secBulkIn':{
       ui.secM.bulkText=t.value;
       var elPr=document.getElementById('secBulkPreview');
       if(elPr&&ui.secM.openSec){
         var pB2=ui.secM.openSec.split('|'),rB2=regsOf(pB2[0],pB2[1]);
-        elPr.textContent=secBulkPreviewText(rB2.length?rB2[0]:null,t.value);
+        elPr.textContent=secBulkPreviewText(rB2,t.value);
       }
       break;}
     case 'secEditRollVal':ui.secM.editRollVal=t.value;break;
@@ -3601,12 +3891,12 @@ document.addEventListener('input',function(e){
 });
 document.addEventListener('change',function(e){
   var t=e.target,c=ui.cid?cls():null,f=t.getAttribute&&t.getAttribute('data-field');
-  if(t.id==='secProgFilter'){ui.secM.filterProg=t.value;render();return;}
-  if(t.id==='secCreateHead'){ui.secM.createHead=t.value;return;}
+  if(t.id==='secProgFilter'){ui.secM.filterProg=t.value;if(ui.secM.createOpen&&t.value!=='all')ui.secM.createHead=t.value;render();return;}
+  if(t.id==='secCreateHead'){ui.secM.createHead=t.value;render();return;}
+  if(t.id==='secDupT'){ui.secM.dupTeachers=t.checked;return;}
+  if(t.id==='secDupS'){ui.secM.dupStudents=t.checked;return;}
   if(t.id==='secTSubs'){ui.secM.subSel=t.value;return;}
   if(t.id==='secTFrom'){ui.secM.tFrom=t.value;return;}
-  if(t.id==='tpSecSel'){ui.tp.secK=t.value;ui.tp.subSel='';render();return;}
-  if(t.id==='tpSubSel'){ui.tp.subSel=t.value;return;}
   if(t.id==='dateIn'){var nd0=t.value||todayISO();if(isFuture(nd0)){nd0=todayISO();toast('Future dates cannot be marked.');}else if(closedFor(nd0)){toast(closedNote(nd0));nd0=closedFor(ui.date)?todayISO():ui.date;}ui.date=nd0;render();return;}
   if(t.id==='totalsFile'){if(isMgr()&&t.files&&t.files[0])readTotalsFile(t.files[0]);return;}
   if(t.id==='draftProg'){ui.draft.prog=t.value;ui.draft.subjects=t.value&&t.value!=='Other'?defaultSubjects(t.value,ui.draft.year):[];render();if(t.value==='Other'){var on=document.getElementById('draftName');if(on)on.focus();}return;}
@@ -3626,7 +3916,6 @@ document.addEventListener('change',function(e){
   if(t.id==='ceProg'&&ui.ce){ui.ce.prog=t.value;render();return;}
   if(t.id==='tpReg'){ui.tp.cid=t.value;return;}
   if(t.id==='tpRegFree'){ui.tp.rfree=t.checked;var rf=regPicks(activeClasses(),t.checked);if(rf.length===1)ui.tp.cid=rf[0].id;render();return;}
-  if(t.id==='tpFrom'){ui.tp.from=t.value;return;}
   if(t.id==='admRole'){ui.adm.newRole=t.value;return;}
   if(t.id==='admTeacher'){ui.adm.teacher=t.value;render();return;}
   if(t.id==='amNew'&&ui.amf){ui.amf.m=t.value;return;}
