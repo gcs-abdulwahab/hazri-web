@@ -4,6 +4,7 @@
 /* ---------- configuration ---------- */
 var CFG={url:'https://egsdpjwcihfbqqciiwpt.supabase.co',key:'sb_publishable_4AcL7ZCJ7W42TFQVJGfoSA_CLG07nUO'};
 var DOMAIN='gcslahore.edu.pk';
+var START_PW='Pakistan@1947'; /* starting password for new logins and resets; the app makes each person choose their own on first sign-in */
 /* A college email: one plain name, then exactly @gcslahore.edu.pk (no spaces, no second @, no other domain). */
 function phoneOk(p){return /^\+?[0-9][0-9 -]{6,18}$/.test(String(p||'').trim());}
 function collegeEmail(em){return /^[a-z0-9](?:[a-z0-9._%+-]*[a-z0-9])?@gcslahore\.edu\.pk$/.test(String(em||'').trim().toLowerCase());}
@@ -30,7 +31,7 @@ function stuInfoOpen(cid,roll){
     if(r.error){console.error(r.error);stuDlg.innerHTML=stuInfoErr(/student_info|PGRST202/.test((r.error.code||'')+' '+(r.error.message||''))?'Student details are not switched on yet. Ask the registrar to run student-info.sql.':'Could not load the details. Check your connection and try again.');return;}
     if(!r.data){stuDlg.innerHTML=stuInfoErr('Roll '+roll+' was not found.');return;}
     var d=r.data,sp=splitName(d.section||'');
-    stuDlg.innerHTML='<form class="stack" style="gap:10px"><div><p class="hint" style="margin:0">'+esc(sp.head)+(sp.sec?' · '+esc(sp.sec):'')+'</p><h2 style="margin:2px 0 0">Roll '+esc(d.roll)+'</h2></div>'+
+    stuDlg.innerHTML='<form class="stack" style="gap:10px"><div><p class="hint" style="margin:0">'+esc(sp.head)+(sp.sec?' · '+esc(sp.sec):'')+'</p><h2 style="margin:2px 0 0">Roll '+esc(d.roll)+'</h2>'+(d.board_roll?'<p class="hint" style="margin:2px 0 0">Board roll no. <b class="mono">'+esc(d.board_roll)+'</b></p>':'')+'</div>'+
       '<label class="lbl">Student name<input class="field" name="name" dir="auto" maxlength="100" autocomplete="off" value="'+esc(d.name)+'"></label>'+
       '<label class="lbl">Father name<input class="field" name="father" dir="auto" maxlength="100" autocomplete="off" value="'+esc(d.father_name)+'"></label>'+
       '<label class="lbl">Father phone<input class="field mono" name="phone" type="tel" inputmode="tel" maxlength="20" autocomplete="off" placeholder="03001234567" value="'+esc(d.father_phone)+'"></label>'+
@@ -130,7 +131,7 @@ var ui={auth:'loading',email:'',userId:null,authError:'',loading:false,loadError
   view:'home',cid:null,tab:'mark',mode:'tap',date:todayISO(),period:'all',shortOnly:false,
   quick:'',qWho:'present',qOthers:true,save:'idle',confirm:null,lastKey:'',
   asg:{email:'',from:'',msg:''},imp:null,admin:null,adm:{rows:null,loading:false,err:'',group:'section',teacher:'',list:null,newEmail:'',msg:''},admC:null,
-  draft:null,lastTop:'home',cFilter:'First Year',tp:{list:null,err:'',name:'',dept:'',email:'',pass:'123456',msg:'',busy:false,open:'',cid:'',from:'',armed:'',secK:'',subSel:''},addText:'',gen:{from:'',to:'',step:'1',skip:''},
+  draft:null,lastTop:'home',cFilter:'First Year',tp:{list:null,err:'',name:'',dept:'',email:'',pass:START_PW,msg:'',busy:false,open:'',cid:'',from:'',armed:'',secK:'',subSel:''},addText:'',gen:{from:'',to:'',step:'1',skip:''},
   secM:{filterProg:'all',filterYear:'First Year',openSec:'',createOpen:false,createHead:'',createName:'',createMsg:'',renameOpen:false,renameVal:'',renameMsg:'',delConfirm:false,stAddOpen:false,stRoll:'',stName:'',stMsg:'',bulkOpen:false,bulkText:'',bulkProg:null,renameBusy:'',delBusy:'',delMsg:'',dupOpen:false,dupName:'',dupTeachers:true,dupStudents:false,dupBusy:null,dupMsg:'',editRoll:null,editRollVal:'',editNameVal:'',armedRoll:null,tPickOpen:false,tFrom:todayISO(),selectedTids:{},tMsg:'',subSel:''}};
 var YEARS=['First Year','Second Year'];
 var PROGRAMS_BUILTIN=['FSc Pre-Engineering','FSc Pre-Medical','ICS Physics','ICS Statistics','ICS Economics','I.Com','FA General Science','FA Humanities'];
@@ -194,6 +195,14 @@ function viewSettings(){
       '<b>Hidden.</b> Teachers cannot see Attendance or enter totals. Admins still can.':
       '<b>Shown.</b> Teachers see the months you open under Attendance.',
     settingSwitch('attshow',!S.attHidden,'Show attendance to teachers',false));
+  h+='<section class="card"><h3 style="margin:0 0 4px">College name</h3><p class="hint" style="margin:0 0 8px">Shown at the top of the student results page and on printed results.</p>'+
+    '<div class="row" style="gap:8px;flex-wrap:wrap"><input class="field" id="setCollege" maxlength="150" style="flex:1;min-width:240px" value="'+esc(S.college||'')+'" placeholder="e.g. Govt. Graduate College of Science, Wahdat Road, Lahore" autocomplete="off"'+(busy==='college'?' disabled':'')+'>'+
+    '<button class="btn primary" type="button" data-act="collegesave"'+(busy==='college'?' disabled':'')+'>'+(busy==='college'?'Saving…':'Save')+'</button></div></section>';
+  var pUrl=portalUrl();
+  h+=settingRow('Student results page',S.portal?
+      '<b>Open.</b> Students see their own exam marks without signing in: they choose year and shift and type their roll number. Link: <a href="'+esc(pUrl)+'" target="_blank" rel="noopener">'+esc(pUrl)+'</a>':
+      '<b>Closed.</b> The results page tells students that results are not open yet. Turn it on when marks are ready to share.',
+    settingSwitch('portal',!!S.portal,'Student results page',busy==='portal'));
   h+=demoCard();
   var tp=themePref();
   h+=settingRow('Theme','Light or dark colours on this device. <b>Device</b> follows the computer or phone setting.',
@@ -209,6 +218,30 @@ async function setAttOff(off){
   if(r.error){console.error(r.error);render();toast('Not changed: '+(r.error.message||'the connection failed')+'.');return;}
   S.attOff=off;if(off)ui.ae=null;render();
   toast(off?'Attendance and attendance reports are turned off for everyone.':'Attendance and attendance reports are back on.');
+}
+/* The open results page: /results on the live site and on the local Next.js server (next.config.mjs). */
+function portalUrl(){return location.origin+'/results';}
+async function setCollegeName(v){
+  if(!isMgr()||ui.setBusy)return;
+  v=String(v||'').replace(/\s+/g,' ').trim();
+  if(!v){toast('Enter the college name.');return;}
+  if(v.length>150){toast('The college name is too long (150 characters at most).');return;}
+  if(v===S.college){toast('The college name is already '+v+'.');return;}
+  ui.setBusy='college';render();
+  var r=await sb.from('app_settings').upsert({key:'college_name',value:v,updated_by:ui.email,updated_at:new Date().toISOString()},{onConflict:'key'});
+  ui.setBusy=false;
+  if(r.error){console.error(r.error);render();toast('Not saved: '+(r.error.message||'the connection failed')+'.');return;}
+  S.college=v;render();
+  toast('College name saved. The results page now shows '+v+'.');
+}
+async function setPortal(v){
+  if(!isMgr()||ui.setBusy)return;
+  ui.setBusy='portal';render();
+  var r=await sb.from('app_settings').upsert({key:'student_portal',value:v,updated_by:ui.email,updated_at:new Date().toISOString()},{onConflict:'key'});
+  ui.setBusy=false;
+  if(r.error){console.error(r.error);render();toast('Not changed: '+(r.error.message||'the connection failed')+'.');return;}
+  S.portal=v;render();
+  toast(v?'The student results page is open. Students can now see their own marks.':'The student results page is closed.');
 }
 async function setMarksLock(v){
   if(!isMgr()||ui.setBusy)return;
@@ -739,7 +772,12 @@ function eeChangeNote(c,E,e){
   if(!e)return '';
   var ch=c.students.filter(function(st){return eeChanged(E,e,st.id);}),tch=String(E.total).trim()!==String(e.total);
   var of='the saved result'+(e.at?' ('+(e.by?esc(teacherLabel(e.by))+', ':'')+esc(fmtWhen(e.at))+')':'');
-  if(!ch.length&&!tch)return '<p class="hint chgnote none" style="margin:8px 0 0">No changes from '+of+'.</p>';
+  if(!ch.length&&!tch){
+    var L=E.lastSave;
+    if(L)return '<p class="hint chgnote saved" style="margin:8px 0 0"><b class="t-yes">✓ Saved'+(L.at?' at '+esc(fmtWhen(L.at)):'')+'.</b> '+
+      (L.n||L.tot?'This save changed '+(L.n?L.n+' mark'+(L.n===1?'':'s'):'')+(L.n&&L.tot?' and ':'')+(L.tot?'the total ('+esc(L.tot)+')':'')+(L.shown.length?': '+L.shown.map(esc).join(' · ')+(L.n>8?' · and '+(L.n-8)+' more':''):'')+'.':'Nothing was different from before, so no marks changed.')+'</p>';
+    return '<p class="hint chgnote none" style="margin:8px 0 0">All marks here are saved'+(e.by||e.at?' — last saved'+(e.by?' by '+esc(teacherLabel(e.by)):'')+(e.at?' on '+esc(fmtWhen(e.at)):''):'')+'. Change a mark and the difference will show here before you save.</p>';
+  }
   var shown=ch.slice(0,8).map(function(st){return 'Roll '+esc(st.roll)+': '+esc(eeShow(eeNorm(eeSavedRaw(e,st.id))))+' → <b>'+esc(eeShow(eeNorm(E.marks[st.id])))+'</b>';});
   return '<p class="hint chgnote" style="margin:8px 0 0"><b>'+(ch.length?ch.length+' mark'+(ch.length===1?'':'s')+' changed':'')+(ch.length&&tch?' and ':'')+(tch?'total changed from '+e.total+' to '+esc(String(E.total).trim()||'blank'):'')+'</b> compared with '+of+
     (shown.length?': '+shown.join(' · ')+(ch.length>8?' · and '+(ch.length-8)+' more (highlighted below)':''):'')+'.</p>';
@@ -778,6 +816,7 @@ function viewExamEntry(){
       '<p class="hint" id="eeSum">'+esc(eeSummary(c,E))+'</p>'+
       (mgr?'':lock?'<p class="hint warn"><b>Check carefully before submitting.</b> Once submitted, you cannot change the marks without the registrar’s approval.</p>':
         '<p class="hint">You can change these marks again later, while '+esc(ex.name)+' is open.</p>')+'</section>';
+    h+=qeCard(c,E,tOk);
   }
   h+='<div class="tbl-wrap"><table class="marks"><thead><tr><th>Roll</th><th>Student</th><th>Marks'+(ro&&e?' (out of '+e.total+')':'')+'</th><th>%</th></tr></thead><tbody>'+c.students.map(function(st,i){
     var pc=eeCell(E,st.id),ab=parseMark(E.marks[st.id],0).v==='A',who=esc(st.name||st.roll),val=String(E.marks[st.id]==null?'':E.marks[st.id]);
@@ -793,6 +832,81 @@ function viewExamEntry(){
   h+='<p class="printonly hint">Printed '+esc(fmtLong(todayISO()))+(e&&e.by?' · submitted by '+esc(teacherLabel(e.by)):'')+'</p>';
   return h+'</div>';
 }
+/* ---------- Quick entry: answer sheets come in any order, so type a roll number, then the marks, then Enter ---------- */
+function qeState(E){return E.qe||(E.qe={roll:'',mark:'',log:[],msg:'',bad:false});}
+/* The student with this roll in the shown list; {other:true} when the roll is only in the other shift. */
+function qeFind(c,roll){
+  var k=rkey(String(roll||'').trim());if(!k)return null;
+  var st=c.students.filter(function(s){return rkey(s.roll)===k;})[0];if(st)return {st:st};
+  return allOf(c).some(function(s){return rkey(s.roll)===k;})?{other:true}:null;
+}
+function qeLeft(c,E){return c.students.filter(function(s){return String(E.marks[s.id]==null?'':E.marks[s.id]).trim()==='';}).length;}
+function qeInfoHtml(c,E){
+  var Q=qeState(E),r=String(Q.roll||'').trim(),f=qeFind(c,r);
+  if(Q.msg)return '<span class="'+(Q.bad?'warn':'t-yes')+'">'+Q.msg+'</span>';
+  if(!r){var n=qeLeft(c,E);return n?'<b>'+n+'</b> student'+(n===1?'':'s')+' still without marks. Type a roll number from the answer sheet.':'<b class="t-yes">Every student has marks.</b> You can still type a roll number to correct one.';}
+  if(!f)return '<span class="warn">No student with roll <b>'+esc(r)+'</b> in this register.</span>';
+  if(f.other)return '<span class="warn">Roll <b>'+esc(r)+'</b> is in the '+(SHIFT==='Morning'?'evening':'morning')+' shift. Switch the shift in the menu to enter it.</span>';
+  var cur=String(E.marks[f.st.id]==null?'':E.marks[f.st.id]).trim();
+  return '→ <b>'+esc(f.st.name||'Roll '+f.st.roll)+'</b>'+(cur?' · <span class="warn">already has '+(cur.toUpperCase()==='A'?'Absent':esc(cur))+'</span> (Enter replaces it)':' · no marks yet');
+}
+/* Open or closed is remembered on this device; closed by default. */
+function qeOpen(){try{return localStorage.getItem('gcs-qe')==='1';}catch(e){return false;}}
+function qeCard(c,E,tOk){
+  var Q=qeState(E),dis=tOk?'':' disabled';
+  if(!qeOpen())return '<div class="row noprint"><button class="btn qeopen" data-act="qetoggle" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>Quick entry</button><span class="hint">Answer sheets in random order? Type the roll number, then the marks.</span></div>';
+  return '<section class="card qecard noprint" id="qeCard"><div class="row" style="justify-content:space-between;align-items:center;margin:0 0 2px"><h3 style="margin:0">Quick entry <span class="hint" style="font-weight:400">· for answer sheets in any order</span></h3><button class="btn small" data-act="qetoggle" aria-expanded="true">Close</button></div>'+
+    '<p class="hint" style="margin:0 0 8px">Type the <b>roll number</b>, press Enter, type the <b>marks</b> (or A for absent), press Enter. The marks go into the list below and the box is ready for the next sheet.</p>'+
+    '<div class="row qerow" style="align-items:flex-end"><label class="lbl">Roll no.<input class="field mono qein" id="qeRoll" inputmode="numeric" autocomplete="off" value="'+esc(Q.roll)+'" data-eelock'+dis+'></label>'+
+    '<label class="lbl">Marks<input class="field mono qein" id="qeMark" inputmode="decimal" autocomplete="off" placeholder="'+(tOk?'out of '+esc(String(E.total).trim()):'')+'" value="'+esc(Q.mark)+'" data-eelock'+dis+'></label>'+
+    '<button class="btn primary" data-act="qeadd" data-eelock'+dis+'>Enter</button></div>'+
+    '<p class="hint" id="qeInfo" role="status" aria-live="polite" style="margin:8px 0 0">'+(tOk?qeInfoHtml(c,E):'<span class="warn">Enter the total marks above first.</span>')+'</p>'+
+    '<ul class="qelog" id="qeLog"'+(qeLive(Q).length?'':' hidden')+'>'+qeLogItems(Q)+'</ul>'+
+    '</section>';
+}
+/* Recent entries fade out over 15 seconds, then go. The fade keeps going across redraws (negative delay = age). */
+var QE_TTL=15000,qeTimer=null;
+/* Only the latest entry stays (for 15 s). The one before it fades out smoothly for 0.8 s after a new entry, then goes. */
+var QE_OUT=800;
+function qeLive(Q){var now=Date.now(),a=Q.log[0];if(!a||now-a.t>=QE_TTL)return [];
+  var out=[{x:a,cls:'qenew',age:now-a.t}],b=Q.log[1];if(b&&now-a.t<QE_OUT)out.push({x:b,cls:'qeold',age:now-a.t});return out;}
+function qeLogItems(Q){
+  return qeLive(Q).map(function(it){var x=it.x,i=Q.log.indexOf(x);
+    return '<li class="'+it.cls+'" style="animation-delay:-'+it.age+'ms"><span class="mono">Roll '+esc(x.roll)+'</span> '+esc(x.name||'')+' → <b class="mono">'+(x.val==='A'?'Absent':esc(x.val))+'</b>'+(x.prev!==''&&x.prev!==x.val?' <span class="hint">(was '+(x.prev==='A'?'Absent':esc(x.prev))+')</span>':'')+' <button class="linkbtn" data-act="qeundo" data-i="'+i+'">Undo</button></li>';}).join('');}
+/* Every second: drop entries older than 15 s from the list on screen, and clear the "✓ Roll …" line once it is 15 s old. */
+function qeTick(){
+  var E=ui.ee,Q=E&&E.qe;if(!Q){clearInterval(qeTimer);qeTimer=null;return;}
+  var now=Date.now(),ul=document.getElementById('qeLog');
+  if(ul){var live=qeLive(Q);if(live.length!==ul.children.length){ul.innerHTML=qeLogItems(Q);ul.hidden=!live.length;}}
+  if(Q.msg&&Q.msgAt&&now-Q.msgAt>=QE_TTL){Q.msg='';Q.bad=false;qeRefreshInfo();}
+  if(!qeLive(Q).length&&!Q.msg){clearInterval(qeTimer);qeTimer=null;}
+}
+function qeStartTick(){if(!qeTimer)qeTimer=setInterval(qeTick,250);}
+function qeRefreshInfo(){var E=ui.ee,c=E&&S.classes[E.cid],el=document.getElementById('qeInfo');if(c&&el&&eeTotalOk(E))el.innerHTML=qeInfoHtml(c,E);}
+function qeFocus(id){var el=document.getElementById(id);if(el){el.focus();try{el.select();}catch(e){}}}
+function qeAdd(){
+  var E=ui.ee,c=E&&S.classes[E.cid];if(!c)return;var Q=qeState(E);
+  if(!eeTotalOk(E)){toast('Enter the total marks first.');qeFocus('eeTotal');return;}
+  var f=qeFind(c,Q.roll);
+  if(!f||f.other){Q.msg='';qeRefreshInfo();qeFocus('qeRoll');return;}
+  var raw=String(Q.mark||'').trim();
+  if(!raw){qeFocus('qeMark');return;}
+  var tot=parseInt(E.total,10),p=parseMark(raw,tot);
+  if(p.err&&p.v!=='A'){Q.msg=esc('Roll '+f.st.roll+': '+(p.err.indexOf('More')===0?'more than the total of '+tot:p.err)+'. Fix the marks and press Enter.');Q.bad=true;render();qeFocus('qeMark');return;}
+  var val=p.v==='A'?'A':String(p.v),prev=String(E.marks[f.st.id]==null?'':E.marks[f.st.id]).trim();
+  E.marks[f.st.id]=val;E.dirty=true;E.warned=false;
+  Q.log.unshift({sid:f.st.id,roll:f.st.roll,name:f.st.name,val:val,prev:prev.toUpperCase()==='A'?'A':prev,t:Date.now()});if(Q.log.length>20)Q.log.length=20;
+  Q.msgAt=Date.now();qeStartTick();
+  Q.msg='✓ Roll '+esc(f.st.roll)+(f.st.name?' ('+esc(f.st.name)+')':'')+': '+(val==='A'?'Absent':esc(val))+(prev&&prev!==val?' — replaced '+(prev.toUpperCase()==='A'?'Absent':esc(prev)):'')+'. Next roll number…';
+  Q.bad=!!(prev&&prev!==val);Q.roll='';Q.mark='';
+  render();qeFocus('qeRoll');
+  var i=c.students.indexOf(f.st),tr=document.getElementById('eer'+i);if(tr){tr.classList.remove('qeflash');void tr.offsetWidth;tr.classList.add('qeflash');}
+}
+function qeUndo(i){
+  var E=ui.ee;if(!E)return;var Q=qeState(E),x=Q.log[i];if(!x)return;
+  E.marks[x.sid]=x.prev;E.dirty=true;Q.log.splice(i,1);Q.msg='Undone: roll '+esc(x.roll)+' is back to '+(x.prev===''?'blank':x.prev==='A'?'Absent':esc(x.prev))+'.';Q.bad=false;
+  render();qeFocus('qeRoll');
+}
 function eeRefresh(){
   var E=ui.ee,c=E&&S.classes[E.cid];if(!c)return;
   var sv=emOf(c.id,E.eid); /* saved result, to mark changed rows */
@@ -806,6 +920,7 @@ function eeRefresh(){
   var ok=eeTotalOk(E);
   document.querySelectorAll('[data-ee],[data-eelock]').forEach(function(el){el.disabled=!ok;if(el.hasAttribute('data-ee')){if(ok)el.removeAttribute('title');else el.title='Enter the total marks first';}});
   var nt=document.getElementById('eeNeedTotal');if(nt)nt.hidden=ok;
+  var qi=document.getElementById('qeInfo');if(qi){if(ok)qeRefreshInfo();else qi.innerHTML='<span class="warn">Enter the total marks above first.</span>';}
 }
 function saveExamEntry(){
   var E=ui.ee,c=E&&S.classes[E.cid],ex=E&&examById(E.eid);if(!c||!canEditExam(c,ex))return;
@@ -826,6 +941,10 @@ function saveExamEntry(){
   var row={total:tot,marks:marks,by:ui.email,at:new Date().toISOString()},cid=c.id,eid=ex.id,mgrSave=isMgr(),had=!!emOf(cid,eid);
   var redo=!mgrSave&&had&&marksLocked(),freeEdit=!mgrSave&&had&&!marksLocked();
   var notes=mgrSave?marksChangeNotes(c,ex,emOf(cid,eid),row):[];
+  /* What this save changes compared with the marks saved before, shown under the preview after saving. */
+  var prevE=emOf(cid,eid),chgSt=prevE?allOf(c).filter(function(st){return eeChanged(E,prevE,st.id);}):[];
+  var lastSave=prevE?{at:row.at,n:chgSt.length,tot:String(prevE.total)!==String(tot)?prevE.total+' → '+tot:'',
+    shown:chgSt.slice(0,8).map(function(st){return 'Roll '+st.roll+': '+eeShow(eeNorm(eeSavedRaw(prevE,st.id)))+' → '+eeShow(eeNorm(E.marks[st.id]));})}:null;
   /* Wait for the database before telling anyone the marks are saved. If it refuses, nothing changes on screen
      and the typed marks stay in the form so they can be submitted again. */
   if(E.saving)return;E.saving=true;toast('Saving marks…');
@@ -847,12 +966,12 @@ function saveExamEntry(){
       return;
     }
     E.saving=false;
-    S.em=S.em||{};(S.em[cid]||(S.em[cid]={}))[eid]=row;E.dirty=false;
+    S.em=S.em||{};(S.em[cid]||(S.em[cid]={}))[eid]=row;E.dirty=false;E.lastSave=lastSave;
     if(redo){var ur=mcrOpen(cid,eid);if(ur){ur.status='used';ur.used_at=row.at;}}
     if(notes.length&&!ui.noNotif){try{chk(await sb.from('notifications').insert(notes));}catch(ne){console.error(ne);toast('Marks saved, but the teacher could not be notified.');}}
     if(ui.ee!==E)return;
     render();window.scrollTo(0,0);var rc=document.getElementById('eeResult');if(rc)rc.focus({preventScroll:true});
-    var rr=exResult(c,row,passOf(ex));toast('Saved. '+rr.pass+' passed, '+rr.fail+' failed, '+rr.abs+' absent'+(rr.none?', '+rr.none+' not entered':'')+'.'+(redo?' The marks are locked again and the registrar has been told what changed.':'')+(notes.length?' '+notes.map(function(n){return teacherLabel(n.recipient);}).join(' and ')+' will be notified of '+notes[0].details.changes.length+' change'+(notes[0].details.changes.length===1?'':'s')+'.':''));
+    var rr=exResult(c,row,passOf(ex));toast('Saved'+(lastSave?' ('+(lastSave.n?lastSave.n+' mark'+(lastSave.n===1?'':'s')+' changed':'no marks changed')+')':'')+'. '+rr.pass+' passed, '+rr.fail+' failed, '+rr.abs+' absent'+(rr.none?', '+rr.none+' not entered':'')+'.'+(redo?' The marks are locked again and the registrar has been told what changed.':'')+(notes.length?' '+notes.map(function(n){return teacherLabel(n.recipient);}).join(' and ')+' will be notified of '+notes[0].details.changes.length+' change'+(notes[0].details.changes.length===1?'':'s')+'.':''));
   });
 }
 /* ---------- notifications: the registrar changed marks a teacher had submitted ---------- */
@@ -1285,7 +1404,8 @@ function flushDays(){
 }
 async function insertStudents(cid,list){
   for(var i=0;i<list.length;i+=400){
-    var rows=list.slice(i,i+400).map(function(s){return {id:s.id,class_id:cid,idx:s.idx,roll:s.roll,name:s.name||'',shift:s.shift==='Evening'?'Evening':'Morning'};});
+    var rows=list.slice(i,i+400).map(function(s){return {id:s.id,class_id:cid,idx:s.idx,roll:s.roll,name:s.name||'',shift:s.shift==='Evening'?'Evening':'Morning',
+      father_name:s.father||null,father_phone:s.phone||null,board_roll:s.board||null};});
     chk(await sb.from('students').insert(rows));
   }
 }
@@ -1331,7 +1451,7 @@ async function loadAll(quiet,onTick){
   var next={classes:{},att:{},by:{},closed:{}};
   ui.noSettings=(res[8]===null);
   next.marksLock=true; /* default: submitted marks are locked */
-  (res[8]||[]).forEach(function(r){if(r.key==='attendance_hidden')next.attHidden=r.value===true;if(r.key==='demo_mode')next.demo=r.value===true;if(r.key==='marks_lock')next.marksLock=r.value!==false;if(r.key==='attendance_off')next.attOff=r.value===true;});
+  (res[8]||[]).forEach(function(r){if(r.key==='attendance_hidden')next.attHidden=r.value===true;if(r.key==='demo_mode')next.demo=r.value===true;if(r.key==='marks_lock')next.marksLock=r.value!==false;if(r.key==='attendance_off')next.attOff=r.value===true;if(r.key==='student_portal')next.portal=r.value===true;if(r.key==='college_name')next.college=typeof r.value==='string'?r.value:'';});
   ui.noMonthly=(res[6]===null||res[7]===null);next.months={};next.mt={};
   (res[6]||[]).forEach(function(r){next.months[r.month]=!!r.open;});
   (res[7]||[]).forEach(function(r){(next.mt[r.class_id]||(next.mt[r.class_id]={}))[r.month]={delivered:r.delivered||0,att:r.attended||{},by:r.updated_by||'',at:r.updated_at||''};});
@@ -1343,7 +1463,7 @@ async function loadAll(quiet,onTick){
     next.classes[c.id]={id:c.id,name:c.name,subject:c.subject||'',threshold:c.threshold,leaveAsPresent:!!c.leave_as_present,nextIdx:c.next_idx||0,students:[],assign:[],createdAt:Date.parse(c.created_at)||0,archived:!!c.archived_at};
   });
   (res[3]||[]).forEach(function(a){var c=next.classes[a.class_id];if(c)c.assign.push({id:a.id,email:a.teacher_email,from:a.from_day,to:a.to_day||null});});
-  res[1].forEach(function(s){var c=next.classes[s.class_id];if(c)c.students.push({id:s.id,idx:s.idx,roll:s.roll,name:s.name||'',father:s.father_name||'',phone:s.father_phone||'',shift:s.shift==='Evening'?'Evening':'Morning',pp:s.prior_present||0,ph:s.prior_held||0});});
+  res[1].forEach(function(s){var c=next.classes[s.class_id];if(c)c.students.push({id:s.id,idx:s.idx,roll:s.roll,name:s.name||'',father:s.father_name||'',phone:s.father_phone||'',board:s.board_roll||'',shift:s.shift==='Evening'?'Evening':'Morning',pp:s.prior_present||0,ph:s.prior_held||0});});
   Object.keys(next.classes).forEach(function(k){next.classes[k].students.sort(function(a,b){return a.idx-b.idx;});});
   res[2].forEach(function(d){
     var c=next.classes[d.class_id];if(!c)return;
@@ -1381,6 +1501,9 @@ window.addEventListener('focus',function(){quietRefresh(30000);});
 setInterval(function(){if(document.visibilityState==='visible')quietRefresh(120000);},30000);
 function startLoad(){
   ui.loading=true;ui.loadError='';render();
+  ui.mustPw=false;
+  /* Still on a starting password (START_PW, or the older 123456)? Then they must choose their own before using the app. */
+  sb.rpc('my_password_is_default').then(function(r){if(!r.error&&r.data===true){ui.mustPw=true;ui.pw={cur:START_PW,n1:'',n2:'',msg:'',busy:false};render();}},function(){});
   loadAll().then(function(){ui.loading=false;render();},function(e){
     console.error(e);ui.loading=false;ui.loadError='Could not load your classes. Check your connection and try again.';render();
   });
@@ -2164,14 +2287,14 @@ async function doAssign(){
   if(!tch){ui.asg.msg='Choose a teacher.';return render();}
   A.busy=true;ui.asg.msg='';render();
   if(!tch.email){
-    try{var res=await setTeacherLogin(tch.id,A.lEmail,A.lPass==null?'123456':A.lPass);toast(res==='created'?'Login created for '+tch.name+'.':'Linked '+tch.name+' to their existing login.');}
+    try{var res=await setTeacherLogin(tch.id,A.lEmail,A.lPass==null?START_PW:A.lPass);toast(res==='created'?'Login created for '+tch.name+'.':'Linked '+tch.name+' to their existing login.');}
     catch(e){A.busy=false;ui.asg.msg=e.message;return render();}
   }
   ui.asg.email=tch.email;ui.asg.from=A.from||todayISO();
   await addAssignment(c);A.busy=false;if(!ui.asg.msg)ui.ta=null;render();
 }
 /* ---------- quick assign: one teacher → year → several sections × several courses ---------- */
-function qaState(){return ui.qa||(ui.qa={tid:'',year:YEARS[0],secs:{},subs:{},from:todayISO(),busy:false,msg:'',lEmail:'',lPass:'123456'});}
+function qaState(){return ui.qa||(ui.qa={tid:'',year:YEARS[0],secs:{},subs:{},from:todayISO(),busy:false,msg:'',lEmail:'',lPass:START_PW});}
 function qaSections(year){
   var seen={},out=[];
   activeClasses().forEach(function(c){var sp=splitName(c.name);if(sp.head.indexOf(year+' · ')!==0)return;var k=sp.head+'|'+sp.sec;if(!seen[k]){seen[k]=1;out.push({key:k,head:sp.head,sec:sp.sec});}});
@@ -2228,7 +2351,7 @@ async function doQuickAssign(){
   if(!tg.length||Q.busy)return;
   Q.busy=true;Q.msg='';render();
   if(!pick.email){
-    try{var res=await setTeacherLogin(pick.id,Q.lEmail,Q.lPass==null?'123456':Q.lPass);toast(res==='created'?'Login created for '+pick.name+'.':'Linked '+pick.name+' to their existing login.');}
+    try{var res=await setTeacherLogin(pick.id,Q.lEmail,Q.lPass==null?START_PW:Q.lPass);toast(res==='created'?'Login created for '+pick.name+'.':'Linked '+pick.name+' to their existing login.');}
     catch(e){Q.busy=false;Q.msg=e.message;return render();}
   }
   var ok=0,fail=[];
@@ -2506,14 +2629,16 @@ async function renameSection(head,oldSec,newName,onStep){
   if(!v)return 'Enter a section name.';
   var ns='Section '+v;
   if(ns===oldSec)return '';
-  if(ns.toLowerCase()!==oldSec.toLowerCase()&&regsOf(head).some(function(c){return splitName(c.name).sec.toLowerCase()===ns.toLowerCase();}))return ns+' already exists in '+head+'.';
+  if(regsOf(head).some(function(c){var s=splitName(c.name).sec;return s!==oldSec&&s.toLowerCase()===ns.toLowerCase();}))return ns+' already exists in '+head+'.';
   var oldNm=(head+' · '+oldSec).slice(0,200);
   var newNm=(head+' · '+ns).slice(0,200);
   step('Renaming to '+ns+'…');
   var r=await sb.rpc('rename_section',{p_old:oldNm,p_new:newNm});
   if(r.error)return r.error.message||'Could not rename section.';
+  /* Point the page at the new name before reloading, so no redraw in between looks for the old one. */
+  ui.secM.openSec=head+'|'+ns;
   step('Saved. Loading…');
-  await loadAll();
+  try{await loadAll();}catch(e){console.error(e);} /* the rename is saved; a failed reload only means the list is a moment stale */
   return '';
 }
 async function deleteSection(head,sec,onStep){
@@ -2828,6 +2953,11 @@ function viewSectionDetail(){
   var parts=k.split('|'),head=parts[0],sec=parts[1];
   var regs=regsOf(head,sec);
   if(!regs.length){
+    /* Same section saved with different capitals (or a rename the server stored slightly differently): open that one. */
+    var alt=regsOf(head).filter(function(c){return splitName(c.name).sec.toLowerCase()===sec.toLowerCase();});
+    if(alt.length){sec=splitName(alt[0].name).sec;S_sec.openSec=head+'|'+sec;regs=regsOf(head,sec);}
+  }
+  if(!regs.length){
     return topbar('Section not found','','sections')+'<div class="stack"><section class="empty"><p class="warn">This section has been deleted or archived.</p><div class="row"><button class="btn primary" data-act="nav" data-v="sections">Back to Sections</button></div></section></div>';
   }
   if(!regs.some(inShift)){
@@ -2844,7 +2974,8 @@ function viewSectionDetail(){
     '<button class="btn small" data-act="secrenameopen">Rename section</button>'+
     '<button class="btn small" data-act="secdupopen">Duplicate section</button>'+
     '<button class="btn small danger" data-act="secdelopen">Delete section</button>'+
-    '</div></div>';
+    '</div></div>'+
+    (S_sec.renameDone?'<p class="okmsg" role="status"><span aria-hidden="true">✓</span> '+esc(S_sec.renameDone)+' Teachers and students are unchanged.</p>':'');
 
   if(S_sec.dupOpen){
     var db=S_sec.dupBusy,dd=db?' disabled':'',dupSubs=regs.map(function(r){return r.subject||'General';});
@@ -3008,7 +3139,7 @@ function viewSectionDetail(){
           '<button class="btn small" data-act="secstrmcancel">Cancel</button></span>'+
           '</li>';
       }
-      var more=[st.father?'S/o '+st.father:'',st.phone||'',st.shift==='Evening'?'Evening shift':''].filter(Boolean).join(' · ');
+      var more=[st.father?'S/o '+st.father:'',st.phone||'',st.board?'Board roll '+st.board:'',st.shift==='Evening'?'Evening shift':''].filter(Boolean).join(' · ');
       return '<li class="srow-edit"><span class="roll">'+esc(st.roll)+'</span><span>'+(st.name?'<span class="sname" dir="auto">'+esc(st.name)+'</span>':'<span class="muted">No name</span>')+(more?'<br><span class="hint" dir="auto">'+esc(more)+'</span>':'')+'</span>'+
         '<span class="row" style="gap:4px"><button class="btn small" data-act="secstedit" data-r="'+esc(st.roll)+'">Edit</button>'+
         '<button class="btn small danger" data-act="secstrm" data-r="'+esc(st.roll)+'">Remove</button></span>'+
@@ -3068,7 +3199,9 @@ function teacherRows(){
 }
 function tName(r){return r.name||(r.email?r.email.split('@')[0]:'');}
 function initialOf(n){return (n.replace(/^((mr|mrs|ms|mst|dr|rao|malik|syed|mian)\.?\s+)+/i,'').trim().charAt(0)||'?').toUpperCase();}
-function tMatch(r,q){if(!q)return true;q=q.toLowerCase();return (r.name+' '+r.dept+' '+r.email+' '+r.des+' '+(r.phone||'')).toLowerCase().indexOf(q)>=0;}
+/* Every word typed must appear somewhere (name, department, email, designation, phone), so "ali physics" works. */
+function tMatch(r,q){if(!q)return true;var s=(r.name+' '+r.dept+' '+r.email+' '+r.des+' '+(r.phone||'')).toLowerCase();
+  return q.toLowerCase().split(/\s+/).filter(Boolean).every(function(w){return s.indexOf(w)>=0;});}
 /* Keyword match: every word typed must appear in the name, department, designation or email. */
 function tKeys(x,q){var w=(q||'').toLowerCase().split(/\s+/).filter(Boolean),s=[x.name,x.department,x.designation,x.email].join(' ').toLowerCase();return w.every(function(k){return s.indexOf(k)>=0;});}
 /* Emails of teachers who teach at least one active register today. */
@@ -3115,7 +3248,7 @@ function teacherDatalists(){
 }
 function loginFields(prefix,email,pass){
   return '<div class="row"><label class="lbl" style="flex:2;min-width:200px">College email<input class="field" id="'+prefix+'Email" type="email" inputmode="email" autocapitalize="off" value="'+esc(email||'')+'" placeholder="name@'+esc(DOMAIN)+'"></label>'+
-    '<label class="lbl" style="flex:1;min-width:120px">Password<input class="field mono" id="'+prefix+'Pass" value="'+esc(pass==null?'123456':pass)+'" autocomplete="off"></label></div>';
+    '<label class="lbl" style="flex:1;min-width:120px">Password<input class="field mono" id="'+prefix+'Pass" value="'+esc(pass==null?START_PW:pass)+'" autocomplete="off"></label></div>';
 }
 /* Registrar / super admin change a teacher's username (email) and/or password. A new email also moves their registers. */
 async function changeTeacherLogin(id){
@@ -3152,6 +3285,12 @@ function viewTeacherPage(){
   if(P.err)return h+'<section class="empty"><p class="warn">Could not load teachers.</p><div class="row"><button class="btn primary" data-act="nav" data-v="teachers">Try again</button></div></section>';
   var all=teacherRows(),regs=activeClasses().sort(function(a,b){return (a.name+a.subject).localeCompare(b.name+b.subject);});
   h+='<div class="stack">';
+  /* Search first and large, so finding a teacher is the obvious thing to do on this page. */
+  var q0=(P.q||'').trim(),nHit=q0?all.filter(function(r){return tMatch(r,q0);}).length:0;
+  h+='<div class="bigsearch" role="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>'+
+    '<input id="tpQ" type="search" value="'+esc(P.q||'')+'" placeholder="Search teachers by name, department, email or phone" aria-label="Search teachers" autocomplete="off" enterkeyhint="search">'+
+    (q0?'<button class="bsclear" data-act="tpqclear" aria-label="Clear search">✕</button>':'')+'</div>'+
+    (q0?'<p class="hint" style="margin:-4px 0 0" role="status">'+(nHit?'<b>'+nHit+'</b> of '+all.length+' teacher'+(all.length===1?'':'s')+' match “'+esc(q0)+'”.':'<span class="warn">No teacher matches “'+esc(q0)+'”.</span>')+'</p>':'');
   /* How many teachers can sign in (a login = an email saved for the teacher). */
   var withLogin=all.filter(function(r){return r.email;}).length;
   h+='<div class="tally tiles"><div><b>'+all.length+'</b><small>Teachers</small></div><div><b class="done">'+withLogin+'</b><small>Have a login</small></div><div><b'+(all.length-withLogin?' class="short"':'')+'>'+(all.length-withLogin)+'</b><small>No login yet</small></div><div><b>'+(all.length?Math.round(withLogin/all.length*100):0)+'%</b><small>Can sign in</small></div></div>';
@@ -3169,8 +3308,7 @@ function viewTeacherPage(){
     '<div class="row"><button class="btn primary" data-act="tpadd"'+(P.busy?' disabled':'')+'>'+(P.busy?'Adding…':'Add teacher')+'</button></div></section>';
   var nOn=all.filter(function(r){return r.regs.length;}).length,nNo=all.filter(function(r){return !r.email;}).length,q=(P.q||'').trim();
   h+='<section><h2 style="margin-bottom:6px">All teachers <span class="muted mono" style="font-weight:400;font-size:15px">'+all.length+'</span></h2>'+
-    '<p class="legend"><span class="chip P">'+nOn+' assigned</span> <span class="chip L">'+(all.length-nOn)+' not assigned</span> <span class="chip">'+nNo+' without login</span></p>'+
-    '<div class="row" style="margin-bottom:10px"><input class="field" id="tpQ" type="search" style="flex:1;min-width:200px" value="'+esc(P.q||'')+'" placeholder="Search name, department or email" autocomplete="off"></div>';
+    '<p class="legend"><span class="chip P">'+nOn+' assigned</span> <span class="chip L">'+(all.length-nOn)+' not assigned</span> <span class="chip">'+nNo+' without login</span></p>';
   var rows=all.filter(function(r){return tMatch(r,q);}); /* always every teacher; the search box narrows it */
   if(!rows.length){h+='<p class="muted">'+(all.length?'No teachers match.':'No teachers yet.')+'</p>';return h+'</section></div>';}
   var groups={};rows.forEach(function(r){(groups[r.dept||'Other']||(groups[r.dept||'Other']=[])).push(r);});
@@ -3643,7 +3781,7 @@ async function addTeacher(){
   var ph=String(P.phone||'').trim();
   if(ph&&!phoneOk(ph)){P.msg='Enter a valid phone number, like 03001234567, or leave it empty.';return render();}
   var was=(ui.tp.gone||[]).filter(function(x){return em?x.email===em:(x.name||'').toLowerCase()===nm.toLowerCase()&&x.department===dept;})[0];
-  if(was){P.name='';P.email='';P.des='';P.qual='';P.pass='123456';P.dupOk='';P.addOpen=false;P.msg='';return restoreTeacher(was.id);}
+  if(was){P.name='';P.email='';P.des='';P.qual='';P.pass=START_PW;P.dupOk='';P.addOpen=false;P.msg='';return restoreTeacher(was.id);}
   var dup=(ui.tp.list||[]).filter(function(x){return (x.name||'').toLowerCase()===nm.toLowerCase()&&x.department===dept;})[0];
   if(dup&&P.dupOk!==nm){P.dupOk=nm;P.msg=nm+' is already in '+dept+'. Press Add teacher again to add another person with the same name.';return render();}
   P.msg='';P.busy=true;render();
@@ -3657,7 +3795,7 @@ async function addTeacher(){
   P.busy=false;
   if(r.error){console.error(r.error);P.msg=r.error.message||'Could not add the teacher.';return render();}
   toast(!em?'Added '+nm+' to '+dept+'. Give them a login when you assign a register.':res==='created'?'Added '+nm+'. They can sign in with '+em+'.':'Added '+nm+'. They already had a login, so their password was not changed.');
-  P.name='';P.email='';P.des='';P.qual='';P.phone='';P.pass='123456';P.dupOk='';P.addOpen=false;
+  P.name='';P.email='';P.des='';P.qual='';P.phone='';P.pass=START_PW;P.dupOk='';P.addOpen=false;
   P.dopen=P.dopen||{};P.dopen[dept]=true;
   await loadTeachers();
 }
@@ -3736,7 +3874,8 @@ async function setDemo(on){
 function body(){
   if(ui.auth==='loading')return '<main class="signin"><p class="muted">Opening…</p></main>';
   if(ui.auth==='out')return viewSignIn();
-  return viewNav()+'<main class="main">'+viewMain()+'</main>';
+  if(ui.mustPw)return '<main class="main">'+viewPassword()+'</main>';
+  return viewNav()+'<main class="main">'+(S.demo?'<div class="demo-banner" role="note"><span class="demo-word">DEMO</span> Demo mode is on: test marks and attendance are shown, not real data.</div>':'')+viewMain()+'</main>';
 }
 function viewMain(){
   if(attHidden()&&(ui.view==='att'||ui.view==='attmonth'||ui.view==='attentry'||ui.view==='attreport'||(attOff()&&(ui.view==='admin'||ui.view==='adminclass')))){ui.view='home';ui.ae=null;}
@@ -3767,29 +3906,34 @@ function viewMain(){
 }
 /* Every user changes their own password; the current one is checked by the database. */
 function viewPassword(){
-  var P=ui.pw||(ui.pw={cur:'',n1:'',n2:'',msg:'',busy:false});
-  return topbar('Change password','Signed in as '+ui.email,'home')+
+  var P=ui.pw||(ui.pw={cur:'',n1:'',n2:'',msg:'',busy:false}),must=!!ui.mustPw;
+  return (must?'<header class="top"><div class="ttl"><h1>Choose your own password</h1><p class="sub">Signed in as '+esc(ui.email)+'</p></div></header>'+
+      '<p class="hint warn" style="max-width:420px">You are still using the starting password, which every teacher knows. Choose a new password to continue.</p>'
+      :topbar('Change password','Signed in as '+ui.email,'home'))+
     '<form class="card" id="pwForm" autocomplete="on" style="max-width:420px">'+
     '<input type="email" autocomplete="username" value="'+esc(ui.email)+'" hidden readonly>'+
-    '<label class="lbl">Current password<input class="field" id="pwCur" type="password" autocomplete="current-password" value="'+esc(P.cur)+'" required></label>'+
-    '<label class="lbl">New password<input class="field" id="pwNew1" type="password" autocomplete="new-password" minlength="6" value="'+esc(P.n1)+'" required></label>'+
-    '<label class="lbl">Type the new password again<input class="field" id="pwNew2" type="password" autocomplete="new-password" minlength="6" value="'+esc(P.n2)+'" required></label>'+
-    '<p class="hint">At least 6 characters.</p>'+
+    (must?'':'<label class="lbl">Current password<input class="field" id="pwCur" type="password" autocomplete="current-password" value="'+esc(P.cur)+'" required></label>')+
+    '<label class="lbl">New password<input class="field" id="pwNew1" type="password" autocomplete="new-password" minlength="8" value="'+esc(P.n1)+'" required></label>'+
+    '<label class="lbl">Type the new password again<input class="field" id="pwNew2" type="password" autocomplete="new-password" minlength="8" value="'+esc(P.n2)+'" required></label>'+
+    '<p class="hint">At least 8 characters. Not Pakistan@1947, 12345678 or your name.</p>'+
     (P.msg?'<p class="hint warn" role="alert">'+esc(P.msg)+'</p>':'')+
-    '<div class="row"><button class="btn primary" type="submit"'+(P.busy?' disabled':'')+'>'+(P.busy?'Saving…':'Change password')+'</button><button class="btn" type="button" data-act="home">Cancel</button></div></form>';
+    '<div class="row"><button class="btn primary" type="submit"'+(P.busy?' disabled':'')+'>'+(P.busy?'Saving…':must?'Save new password':'Change password')+'</button>'+
+    (must?'<button class="btn" type="button" data-act="signout">Sign out</button>':'<button class="btn" type="button" data-act="home">Cancel</button>')+'</div></form>';
 }
 async function changeMyPassword(){
   var P=ui.pw;if(!P||P.busy)return;
   P.msg='';
   if(!P.cur){P.msg='Enter your current password.';return render();}
-  if(String(P.n1).length<6){P.msg='The new password must be at least 6 characters.';return render();}
+  if(String(P.n1).length<8){P.msg='The new password must be at least 8 characters.';return render();}
   if(P.n1!==P.n2){P.msg='The two new passwords do not match.';return render();}
   if(P.n1===P.cur){P.msg='The new password is the same as the current one.';return render();}
   P.busy=true;render();
   var r=await sb.rpc('change_my_password',{p_current:P.cur,p_new:P.n1});
+  /* On the forced screen the current password is the starting one: a few accounts still have the older 123456. */
+  if(r.error&&ui.mustPw&&/current password/i.test(r.error.message||''))r=await sb.rpc('change_my_password',{p_current:'123456',p_new:P.n1});
   P.busy=false;
   if(r.error){P.msg=r.error.message||'Could not change the password.';P.cur='';return render();}
-  ui.pw=null;toast('Password changed. Use the new password next time you sign in.');goNav('home',true);
+  ui.pw=null;ui.mustPw=false;toast('Password changed. Use the new password next time you sign in.');goNav('home',true);
 }
 /* Date fields show and accept dd-mm-yyyy whatever the browser's locale. The native date input stays (hidden) for its
    calendar and keeps holding the ISO value, so existing handlers keep reading t.value as yyyy-mm-dd. */
@@ -3961,7 +4105,7 @@ document.addEventListener('click',async function(e){
     case 'nav':goNav(t.getAttribute('data-v'),true);break;
     case 'sections':{ /* back from a section's page to the Sections list */
       if(typeof subTchClose==='function')subTchClose();
-      ui.secM.openSec='';ui.secM.tPickOpen=false;ui.secM.stAddOpen=false;ui.secM.bulkOpen=false;ui.secM.renameOpen=false;ui.secM.delConfirm=false;ui.secM.editRoll=null;ui.secM.armedRoll=null;
+      ui.secM.openSec='';ui.secM.renameDone='';ui.secM.tPickOpen=false;ui.secM.stAddOpen=false;ui.secM.bulkOpen=false;ui.secM.renameOpen=false;ui.secM.delConfirm=false;ui.secM.editRoll=null;ui.secM.armedRoll=null;
       if(!ui.secM.dupBusy){ui.secM.dupOpen=false;ui.secM.dupMsg='';}
       ui.view='sections';window.scrollTo(0,0);render();break;}
     case 'tog':{var tk=t.getAttribute('data-k'),cur=t.getAttribute('aria-expanded')==='true';(ui.open||(ui.open={}))[tk]=!cur;render();break;}
@@ -3987,7 +4131,7 @@ document.addEventListener('click',async function(e){
     case 'esopen':if(!isMgr())break;ui.es={head:t.getAttribute('data-h'),sec:t.getAttribute('data-s')||'',armed:''};ui.as=null;ui.ce=null;ui.cdel='';ui.ns=null;render();break;
     case 'escancel':ui.es=null;render();break;
     case 'esrm':{if(!isMgr()||!ui.es)break;var er=t.getAttribute('data-roll');if(ui.es.armed===er)esRemove(er);else ui.es.armed=er;render();break;}
-    case 'taopen':{var tcid=t.getAttribute('data-cid');if(ui.ta&&ui.ta.cid===tcid){ui.ta=null;}else{ui.ta={cid:tcid,tid:'',from:todayISO(),busy:false,lEmail:'',lPass:'123456'};ui.asg.msg='';ui.ce=null;ui.cdel='';ui.as=null;}render();break;}
+    case 'taopen':{var tcid=t.getAttribute('data-cid');if(ui.ta&&ui.ta.cid===tcid){ui.ta=null;}else{ui.ta={cid:tcid,tid:'',from:todayISO(),busy:false,lEmail:'',lPass:START_PW};ui.asg.msg='';ui.ce=null;ui.cdel='';ui.as=null;}render();break;}
     case 'tacancel':ui.ta=null;ui.asg.msg='';render();break;
     case 'tado':doAssign();break;
     case 'qado':doQuickAssign();break;
@@ -4000,20 +4144,21 @@ document.addEventListener('click',async function(e){
     case 'nscancel':ui.ns=null;render();break;
     case 'nsdo':createSection();break;
     case 'cdel':if(isMgr())deleteGroup(t.getAttribute('data-k'));break;
-    case 'tpopen':{var te=t.getAttribute('data-k');ui.tp.open=ui.tp.open===te?'':te;ui.tp.edit=null;ui.tp.cl=null;ui.tp.cid='';ui.tp.armed='';ui.tp.lmsg='';ui.tp.lEmail='';ui.tp.lPass='123456';ui.asg.msg='';render();break;}
+    case 'tpopen':{var te=t.getAttribute('data-k');ui.tp.open=ui.tp.open===te?'':te;ui.tp.edit=null;ui.tp.cl=null;ui.tp.cid='';ui.tp.armed='';ui.tp.lmsg='';ui.tp.lEmail='';ui.tp.lPass=START_PW;ui.asg.msg='';render();break;}
     case 'tpdept':{var dd=t.getAttribute('data-d');ui.tp.dopen=ui.tp.dopen||{};ui.tp.dopen[dd]=t.getAttribute('aria-expanded')!=='true';render();break;}
     case 'tplogin':{var lid=t.getAttribute('data-id');ui.tp.busy=true;ui.tp.lmsg='';render();
-      setTeacherLogin(lid,ui.tp.lEmail,ui.tp.lPass==null?'123456':ui.tp.lPass).then(function(res){ui.tp.busy=false;var x=tById(lid);toast(res==='created'?'Login created for '+(x?x.name:'teacher')+'.':'Linked to their existing login.');render();},function(e){ui.tp.busy=false;ui.tp.lmsg=e.message;render();});break;}
+      setTeacherLogin(lid,ui.tp.lEmail,ui.tp.lPass==null?START_PW:ui.tp.lPass).then(function(res){ui.tp.busy=false;var x=tById(lid);toast(res==='created'?'Login created for '+(x?x.name:'teacher')+'.':'Linked to their existing login.');render();},function(e){ui.tp.busy=false;ui.tp.lmsg=e.message;render();});break;}
     case 'tpadd':addTeacher();break;
     case 'tpclick':{
       /* Clicking a teacher opens them with the edit form ready; clicking the same one again closes it. */
       var ck=t.getAttribute('data-k'),cid2=t.getAttribute('data-id'),cx=cid2?tById(cid2):null;
       if(ui.tp.open===ck&&(!cx||(ui.tp.edit&&ui.tp.edit.id===cx.id))){ui.tp.open='';ui.tp.edit=null;ui.tp.emsg='';render();break;}
-      ui.tp.open=ck;ui.tp.cl=null;ui.tp.cid='';ui.tp.armed='';ui.tp.lmsg='';ui.tp.lEmail='';ui.tp.lPass='123456';ui.asg.msg='';ui.tp.emsg='';
+      ui.tp.open=ck;ui.tp.cl=null;ui.tp.cid='';ui.tp.armed='';ui.tp.lmsg='';ui.tp.lEmail='';ui.tp.lPass=START_PW;ui.asg.msg='';ui.tp.emsg='';
       ui.tp.edit=cx?{id:cx.id,name:cx.name||'',dept:cx.department||'',des:normDes(cx.designation),qual:cx.qualification||'',phone:cx.phone||''}:null;
       render();
       var ten=document.getElementById('teName');if(ten){ten.focus();ten.select();ten.scrollIntoView({block:'center',behavior:'smooth'});}
       break;}
+    case 'tpqclear':{ui.tp.q='';render();var tq=document.getElementById('tpQ');if(tq)tq.focus();break;}
     case 'teedit':{var ex=tById(t.getAttribute('data-id'));if(ex){ui.tp.edit={id:ex.id,name:ex.name||'',dept:ex.department||'',des:normDes(ex.designation),qual:ex.qualification||'',phone:ex.phone||''};ui.tp.emsg='';render();}break;}
     case 'tesave':saveTeacherEdit(t.getAttribute('data-id'));break;
     case 'tecancel':ui.tp.edit=null;ui.tp.emsg='';render();break;
@@ -4057,6 +4202,8 @@ document.addEventListener('click',async function(e){
     case 'attshow':setAttHidden(!S.attHidden);break;
     case 'attoff':setAttOff(!attOff());break;
     case 'marklock':setMarksLock(!marksLocked());break;
+    case 'portal':setPortal(!S.portal);break;
+    case 'collegesave':{var cIn=document.getElementById('setCollege');setCollegeName(cIn?cIn.value:'');break;}
     case 'theme':setTheme(t.getAttribute('data-v'));break;
     case 'shift':setShift(t.getAttribute('data-v'));break;
     case 'exadd':addExam();break;
@@ -4089,6 +4236,9 @@ document.addEventListener('click',async function(e){
     case 'expasscancel':if(ui.exf){ui.exf.pe='';render();}break;
     case 'eecancel':if(ui.ee){ui.ee.confirm=false;render();}break;
     case 'eeprint':window.print();break;
+    case 'qeadd':qeAdd();break;
+    case 'qetoggle':{var qo=!qeOpen();try{localStorage.setItem('gcs-qe',qo?'1':'0');}catch(e2){}render();if(qo)qeFocus('qeRoll');break;}
+    case 'qeundo':qeUndo(+t.getAttribute('data-i'));break;
     case 'eeabs':{var EA=ui.ee,sa=t.getAttribute('data-sid');if(!EA||!(sa in EA.marks))break;
       EA.marks[sa]=parseMark(EA.marks[sa],0).v==='A'?'':'A';EA.dirty=true;EA.warned=false;render();
       if(EA.marks[sa]===''){var ia=document.querySelector('[data-ee="'+sa+'"]');if(ia)ia.focus();}break;}
@@ -4195,7 +4345,7 @@ document.addEventListener('click',async function(e){
     case 'mxlock':toggleMonth();break;
     case 'secfilteryear':ui.secM.filterYear=t.getAttribute('data-v');render();break;
     case 'secopen':{
-      ui.secM.openSec=t.getAttribute('data-k');
+      ui.secM.openSec=t.getAttribute('data-k');ui.secM.renameDone='';
       ui.secM.renameOpen=false;ui.secM.delConfirm=false;ui.secM.stAddOpen=false;
       if(!ui.secM.dupBusy){ui.secM.dupOpen=false;ui.secM.dupMsg='';ui.secM.dupName='';}
       ui.secM.bulkOpen=false;ui.secM.tPickOpen=false;ui.secM.editRoll=null;ui.secM.armedRoll=null;
@@ -4234,7 +4384,7 @@ document.addEventListener('click',async function(e){
         ui.secM.createOpen=false;ui.secM.createName='';ui.secM.createMsg='';ui.secM.filterProg=hdC;render();
       }
       break;}
-    case 'secrenameopen':ui.secM.renameOpen=true;ui.secM.renameVal='';ui.secM.renameMsg='';render();break;
+    case 'secrenameopen':ui.secM.renameDone='';ui.secM.renameOpen=true;ui.secM.renameVal='';ui.secM.renameMsg='';render();break;
     case 'secrenamecancel':ui.secM.renameOpen=false;ui.secM.renameMsg='';render();break;
     case 'secrenamesave':{
       if(ui.secM.renameBusy)break;
@@ -4249,7 +4399,7 @@ document.addEventListener('click',async function(e){
       if(rnErr){ui.secM.renameMsg=rnErr;render();var rn2=document.getElementById('secRenameVal');if(rn2)rn2.focus();}
       else{
         var newV='Section '+ui.secM.renameVal.trim().replace(/^section\s+/i,'');
-        if(newV!==scRn)toast(scRn+' renamed to '+newV+'.');
+        if(newV!==scRn){toast(scRn+' renamed to '+newV+'.');ui.secM.renameDone=scRn+' has been renamed to '+newV+'.';}
         ui.secM.openSec=hdRn+'|'+newV;
         ui.secM.renameOpen=false;ui.secM.renameMsg='';render();
       }
@@ -4430,6 +4580,7 @@ document.addEventListener('click',async function(e){
   }
 });
 document.addEventListener('keydown',function(e){
+  if(e.key==='Enter'&&e.target&&e.target.id==='setCollege'){e.preventDefault();setCollegeName(e.target.value);return;}
   if(e.key==='Enter'&&e.target&&e.target.id==='secRenameVal'&&!ui.secM.renameBusy){e.preventDefault();var srb=document.querySelector('[data-act="secrenamesave"]');if(srb)srb.click();}
   if(e.key==='Enter'&&e.target&&e.target.id==='secDupName'&&!ui.secM.dupBusy){e.preventDefault();var sdb=document.querySelector('[data-act="secdupdo"]');if(sdb)sdb.click();}
   if(e.key==='Enter'&&e.target&&e.target.id==='secCreateName'&&!ui.secM.createBusy){e.preventDefault();var scb=document.querySelector('[data-act="seccreate"]');if(scb)scb.click();}
@@ -4441,6 +4592,12 @@ document.addEventListener('keydown',function(e){
   if(e.key==='Enter'&&e.target&&(e.target.id==='asRoll'||e.target.id==='asName')&&ui.as){e.preventDefault();if(e.target.id==='asRoll'){var an=document.getElementById('asName');if(an)an.focus();}else addOneStudent();}
   if(e.key==='Enter'&&e.target&&e.target.id==='arQ'&&ui.ar){e.preventDefault();arGo();}
   if(e.key==='Escape'&&ui.ce){ui.ce=null;render();}
+  /* Quick entry: Enter on the roll goes to the marks box (if the roll is found); Enter on the marks saves it into the list. */
+  if(ui.ee&&e.target&&e.target.id==='qeRoll'&&e.key==='Enter'){e.preventDefault();var cq=S.classes[ui.ee.cid],fq=cq&&qeFind(cq,e.target.value);
+    if(fq&&fq.st){var mq=document.getElementById('qeMark');var Qm=qeState(ui.ee);if(mq){var cur=String(ui.ee.marks[fq.st.id]==null?'':ui.ee.marks[fq.st.id]);if(!Qm.mark){Qm.mark=cur;mq.value=cur;}mq.focus();mq.select();}}
+    else qeRefreshInfo();}
+  if(ui.ee&&e.target&&e.target.id==='qeMark'&&e.key==='Enter'){e.preventDefault();qeAdd();}
+  if(ui.ee&&e.target&&(e.target.id==='qeMark'||e.target.id==='qeRoll')&&e.key==='Escape'){e.preventDefault();var Qe=qeState(ui.ee);Qe.roll='';Qe.mark='';Qe.msg='';render();qeFocus('qeRoll');}
 });
 document.addEventListener('input',function(e){
   var t=e.target,si=t.getAttribute&&t.getAttribute('data-sec');
@@ -4449,6 +4606,8 @@ document.addEventListener('input',function(e){
   if(ui.ae&&t.id==='aeDel'){ui.ae.del=t.value;ui.ae.dirty=true;ui.ae.warned=false;aeRefresh();return;}
   if(ui.ee&&t.getAttribute&&t.getAttribute('data-ee')!=null){ui.ee.marks[t.getAttribute('data-ee')]=t.value;ui.ee.dirty=true;ui.ee.warned=false;eeRefresh();return;}
   if(ui.ee&&t.id==='eeTotal'){ui.ee.total=t.value;ui.ee.dirty=true;ui.ee.warned=false;eeRefresh();return;}
+  if(ui.ee&&t.id==='qeRoll'){var QR=qeState(ui.ee);QR.roll=t.value;QR.msg='';QR.bad=false;if(QR.mark){QR.mark='';var qm0=document.getElementById('qeMark');if(qm0)qm0.value='';}qeRefreshInfo();return;}
+  if(ui.ee&&t.id==='qeMark'){qeState(ui.ee).mark=t.value;return;}
   if(ui.exf&&t.id==='exName'){ui.exf.name=t.value;return;}
   if(ui.exf&&t.id==='exPass'){ui.exf.pass=t.value;return;}
   if(ui.exf&&t.id==='exPassEdit'){ui.exf.peVal=t.value;return;}

@@ -3,9 +3,9 @@
 import { useEffect, useState } from "react";
 
 const scripts = [
-  "/legacy/supabase.js",
-  "/legacy/xlsx.js",
-  "/legacy/app.js",
+  "/supabase.js",
+  "/xlsx.js",
+  "/app.js",
 ];
 
 let appLoad;
@@ -31,7 +31,7 @@ function loadApp() {
   return appLoad;
 }
 
-export default function LegacyApp() {
+export default function RegisterApp() {
   const [loadError, setLoadError] = useState("");
 
   useEffect(() => {

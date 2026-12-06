@@ -1,5 +1,5 @@
-import LegacyApp from "./legacy-app";
+import RegisterApp from "./register-app";
 
 export default function Home() {
-  return <LegacyApp />;
+  return <RegisterApp />;
 }

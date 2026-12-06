@@ -66,11 +66,12 @@ begin
     raise exception 'New section name cannot be blank.';
   end if;
 
-  if lower(v_old) = lower(v_new) then
+  if v_old = v_new then
     return;
   end if;
 
-  if exists (
+  -- A rename that only changes capitals (ip1 -> IP1) is allowed.
+  if lower(v_old) <> lower(v_new) and exists (
     select 1
     from public.classes old_c
     join public.classes new_c
