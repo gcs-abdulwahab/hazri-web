@@ -531,3 +531,11 @@ html.printfit .er-row{grid-template-columns:120px minmax(0,1fr) 88px}
 .cc-x .chip{padding:1px 6px;font-size:11px;line-height:1.4;flex:none}
 @media (max-width:560px){.cc{grid-template-rows:200px auto;grid-template-columns:24px minmax(0,1fr)}.cc-b em{font-size:10px}.cc-x span{font-size:11px}.cc-g{padding:0 2px}}
 @media print{.cc-tip{display:none!important}.cc-g{background:none!important;box-shadow:none!important}}
+
+/* "Not entered" exam chip: amber, with a softly pulsing dot and glow so missing marks stand out. */
+.chip.pending{background:var(--lt);color:var(--li);border-color:transparent;font-weight:600;display:inline-flex;align-items:center;gap:6px;animation:pendGlow 2s ease-in-out infinite}
+.chip.pending .pdot{width:8px;height:8px;border-radius:50%;background:var(--lf);flex:none;animation:pendDot 1.2s ease-in-out infinite}
+@keyframes pendDot{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.25;transform:scale(.7)}}
+@keyframes pendGlow{0%,100%{box-shadow:0 0 0 0 transparent}50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--lf) 25%,transparent)}}
+@media (prefers-reduced-motion:reduce){.chip.pending,.chip.pending .pdot{animation:none}}
+@media print{.chip.pending,.chip.pending .pdot{animation:none;box-shadow:none}}

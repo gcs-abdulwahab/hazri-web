@@ -4,6 +4,9 @@
 /* ---------- configuration ---------- */
 var CFG={url:'https://egsdpjwcihfbqqciiwpt.supabase.co',key:'sb_publishable_4AcL7ZCJ7W42TFQVJGfoSA_CLG07nUO'};
 var DOMAIN='gcslahore.edu.pk';
+/* A college email: one plain name, then exactly @gcslahore.edu.pk (no spaces, no second @, no other domain). */
+function phoneOk(p){return /^\+?[0-9][0-9 -]{6,18}$/.test(String(p||'').trim());}
+function collegeEmail(em){return /^[a-z0-9](?:[a-z0-9._%+-]*[a-z0-9])?@gcslahore\.edu\.pk$/.test(String(em||'').trim().toLowerCase());}
 var GOOGLE_LOGIN=false; /* development: username + password. Set true to show Google sign-in. */
 var sb=window.supabase.createClient(CFG.url,CFG.key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
 
@@ -508,7 +511,7 @@ function exMyOverview(list,ex){
 function exChip(c,ex){
   var st=exStatus(c,ex);
   if(!st.n)return '<span class="chip">No students</span>';
-  if(st.state==='none')return '<span class="chip">Not entered</span>';
+  if(st.state==='none')return '<span class="chip pending"><span class="pdot" aria-hidden="true"></span>Not entered</span>';
   if(st.state==='part')return '<span class="chip L">'+st.filled+'/'+st.n+'</span>';
   return '<span class="chip P">Avg '+pctText(st.max?st.got/st.max*100:null)+'</span>';
 }
@@ -1394,7 +1397,7 @@ function handleSession(session){
     return;
   }
   var email=String(session.user.email||'').toLowerCase();
-  if(email.slice(-('@'+DOMAIN).length)!=='@'+DOMAIN){
+  if(!collegeEmail(email)){
     ui.authError='Only @'+DOMAIN+' accounts can use this app. You signed in as '+email+'.';
     sb.auth.signOut();return;
   }
@@ -2698,10 +2701,32 @@ async function removeStudentFromSection(head,sec,roll){
   if(r.error)throw r.error;
   await loadAll();
 }
+/* One teacher per register: before assigning, end every other current teacher of the matching registers
+   (they stop yesterday, so past attendance keeps their name). */
+async function endOtherTeachers(name,email,subs){
+  var keep=String(email||'').toLowerCase().trim(),t=todayISO(),lk=name.toLowerCase().trim();
+  var wantSub=subs?subs.map(function(s){return String(s).toLowerCase().trim();}):null;
+  var done={};
+  activeClasses().forEach(function(c){
+    if(c.name.toLowerCase().trim()!==lk)return;
+    if(wantSub&&wantSub.indexOf(String(c.subject||'').toLowerCase().trim())<0)return;
+    (c.assign||[]).forEach(function(a){
+      var em=String(a.email||'').toLowerCase().trim();
+      if(em===keep||(a.to&&a.to<t))return;
+      done[em+'|'+(c.subject||'')]={em:em,sub:c.subject||''};
+    });
+  });
+  for(var k in done){
+    var r=await sb.rpc('unassign_teacher',{p_section:name,p_email:done[k].em,p_subjects:[done[k].sub]});
+    if(r.error)throw r.error;
+  }
+}
 async function assignTeachersToSection(head,sec,emails,from,subjects){
   var nm=(head+' · '+sec).slice(0,200);
   var t=from||todayISO();
   var subs=(subjects&&subjects.length)?subjects:null;
+  emails=emails.slice(0,1); /* one teacher per register */
+  await endOtherTeachers(nm,emails[0],subs);
   for(var i=0;i<emails.length;i++){
     var em=emails[i].toLowerCase().trim();
     var r=await sb.rpc('assign_teacher',{p_section:nm,p_email:em,p_from:t,p_subjects:subs});
@@ -3032,7 +3057,7 @@ function depts(){var s={};(ui.tp.list||[]).forEach(function(x){if(x.department)s
 function teacherRows(){
   var map={},t=todayISO(),out=[];
   (ui.tp.list||[]).forEach(function(x){
-    var r={key:x.id,id:x.id,email:x.email||'',name:x.name||'',dept:x.department||'',des:x.designation||'',qual:x.qualification||'',regs:[]};
+    var r={key:x.id,id:x.id,email:x.email||'',name:x.name||'',dept:x.department||'',des:x.designation||'',qual:x.qualification||'',phone:x.phone||'',regs:[]};
     out.push(r);if(r.email)map[r.email]=r;});
   activeClasses().forEach(function(c){(c.assign||[]).forEach(function(a){
     if(!(a.from<=t&&(!a.to||t<=a.to)))return;
@@ -3043,7 +3068,7 @@ function teacherRows(){
 }
 function tName(r){return r.name||(r.email?r.email.split('@')[0]:'');}
 function initialOf(n){return (n.replace(/^((mr|mrs|ms|mst|dr|rao|malik|syed|mian)\.?\s+)+/i,'').trim().charAt(0)||'?').toUpperCase();}
-function tMatch(r,q){if(!q)return true;q=q.toLowerCase();return (r.name+' '+r.dept+' '+r.email+' '+r.des).toLowerCase().indexOf(q)>=0;}
+function tMatch(r,q){if(!q)return true;q=q.toLowerCase();return (r.name+' '+r.dept+' '+r.email+' '+r.des+' '+(r.phone||'')).toLowerCase().indexOf(q)>=0;}
 /* Keyword match: every word typed must appear in the name, department, designation or email. */
 function tKeys(x,q){var w=(q||'').toLowerCase().split(/\s+/).filter(Boolean),s=[x.name,x.department,x.designation,x.email].join(' ').toLowerCase();return w.every(function(k){return s.indexOf(k)>=0;});}
 /* Emails of teachers who teach at least one active register today. */
@@ -3052,6 +3077,7 @@ function tFree(x,busy){return !x.email||!busy[x.email];}
 function tPicks(q,byEmail){var busy=ui.tfree?busyEmails():null;return (ui.tp.list||[]).filter(function(x){return (!byEmail||x.email)&&tKeys(x,q)&&(!busy||tFree(x,busy));});}
 /* "Only teachers not assigned" checkbox shown with a teacher dropdown. */
 function teacherFreeBox(id,byEmail){
+  ui.tfree=false;return ''; /* checkbox removed: every teacher is listed */
   var n=ui.tfree?tPicks('',byEmail).length:0;
   return '<label class="chk"><input type="checkbox" id="'+id+'Free"'+(ui.tfree?' checked':'')+'><span>Only teachers not assigned to any register</span></label>'+
     (ui.tfree?'<p class="hint'+(n?'':' warn')+'">'+(n?n+' teacher'+(n===1?'':'s')+' not assigned'+(n===1?' (selected)':'')+'.':'Every teacher is assigned to a register.')+'</p>':'');
@@ -3096,7 +3122,7 @@ async function changeTeacherLogin(id){
   var CL=ui.tp.cl;if(!CL||CL.id!==id||CL.busy)return;
   var x=tById(id),em=String(CL.email||'').trim().toLowerCase(),pw=String(CL.pass||''),sfx='@'+DOMAIN;
   CL.msg='';
-  if(em.slice(-sfx.length)!==sfx||em.length<sfx.length+2){CL.msg='Enter a full @'+DOMAIN+' email address.';return render();}
+  if(!collegeEmail(em)){CL.msg='Enter a full @'+DOMAIN+' email address.';return render();}
   if(pw&&pw.length<6){CL.msg='The password must be at least 6 characters.';return render();}
   var same=x&&String(x.email||'').toLowerCase()===em;
   if(same&&!pw){CL.msg='Change the username or enter a new password.';return render();}
@@ -3112,7 +3138,7 @@ async function changeTeacherLogin(id){
 /* Give a listed teacher an email; the database also creates their login (or links an existing one). */
 async function setTeacherLogin(id,email,pass){
   var em=String(email||'').trim().toLowerCase(),sfx='@'+DOMAIN;
-  if(em.slice(-sfx.length)!==sfx||em.length<sfx.length+2)throw new Error('Enter a full @'+DOMAIN+' email address.');
+  if(!collegeEmail(em))throw new Error('Enter a full @'+DOMAIN+' email address.');
   if(String(pass||'').length<6)throw new Error('The password must be at least 6 characters.');
   var r=await sb.rpc('set_teacher_login',{p_id:id,p_email:em,p_password:pass});
   if(r.error)throw new Error(r.error.message||'Could not create the login.');
@@ -3134,6 +3160,7 @@ function viewTeacherPage(){
     '<label class="lbl" style="flex:1;min-width:160px">Department<input class="field" id="tpDept" value="'+esc(P.dept)+'" placeholder="Choose or type" list="deptList" autocomplete="off"></label></div>'+
     '<div class="row"><label class="lbl" style="flex:1;min-width:160px">Designation'+desSelect('tpDes',P.des||'')+'</label>'+
     '<label class="lbl" style="flex:1;min-width:120px">Qualification<input class="field" id="tpQual" value="'+esc(P.qual||'')+'" placeholder="M.Phil" list="qualList" autocomplete="off"></label></div>'+teacherDatalists()+
+    '<div class="row"><label class="lbl" style="flex:1;min-width:180px">Phone <span class="hint" style="font-weight:400">(optional)</span><input class="field mono" id="tpPhone" type="tel" inputmode="tel" value="'+esc(P.phone||'')+'" placeholder="03001234567" autocomplete="off"></label></div>'+
     '<h3 style="margin-top:4px">Login <span class="hint" style="font-weight:400">(optional)</span></h3>'+
     '<div class="row"><label class="lbl" style="flex:2;min-width:200px">College email<input class="field" id="tpEmail" type="email" inputmode="email" autocapitalize="off" value="'+esc(P.email)+'" placeholder="Leave empty to add without a login"></label>'+
     '<label class="lbl" style="flex:1;min-width:120px">Password<input class="field mono" id="tpPass" value="'+esc(P.pass)+'" autocomplete="off"></label></div>'+
@@ -3159,7 +3186,7 @@ function viewTeacherPage(){
 function teacherRow(r,edit,regs){
   var P=ui.tp,open=P.open===r.key,on=r.regs.length>0;
   var s='<li class="'+(on?'t-on':'t-off')+'"><div class="trow"><span class="avatar" aria-hidden="true">'+esc(initialOf(tName(r)))+'</span><button type="button" class="trow-main" data-act="tpclick" data-k="'+esc(r.key)+'"'+(edit&&r.id?' data-id="'+esc(r.id)+'" title="Edit '+esc(tName(r))+'"':'')+'><b>'+esc(tName(r))+'</b>'+(r.qual?' <span class="hint">('+esc(r.qual)+')</span>':'')+(r.unlisted?' <span class="chip">Not in list</span>':'')+
-    '<br><span class="hint" style="overflow-wrap:anywhere">'+(r.dept?esc(r.dept)+' · ':'')+(r.des?esc(r.des)+' · ':'')+(r.email?esc(r.email):'<span class="nologin">No login yet</span>')+'</span></button>'+
+    '<br><span class="hint" style="overflow-wrap:anywhere">'+(r.dept?esc(r.dept)+' · ':'')+(r.des?esc(r.des)+' · ':'')+(r.email?esc(r.email):'<span class="nologin">No login yet</span>')+(r.phone?' · <span class="mono">'+esc(r.phone)+'</span>':'')+'</span></button>'+
     (on?'<span class="chip P">Assigned · '+r.regs.length+' register'+(r.regs.length===1?'':'s')+'</span>':'<span class="chip L">Not assigned</span>')+
     '<button class="btn small" data-act="tpopen" data-k="'+esc(r.key)+'" aria-expanded="'+open+'">'+(open?'Close':edit?'Manage':'View')+'</button></div>';
   if(!open)return s+'</li>';
@@ -3171,6 +3198,7 @@ function teacherRow(r,edit,regs){
       (r.email?'<div class="row"><label class="lbl" style="flex:1;min-width:200px">Username<input class="field mono" id="teUser" value="'+esc(r.email)+'" readonly aria-readonly="true" tabindex="-1" style="background:var(--surface2);color:var(--muted);cursor:default"></label></div>':'')+
       '<div class="row"><label class="lbl" style="flex:2;min-width:180px">Name<input class="field" id="teName" value="'+esc(E.name)+'"></label><label class="lbl" style="flex:1;min-width:160px">Department<input class="field" id="teDept" value="'+esc(E.dept)+'" list="deptList"></label></div>'+
       '<div class="row"><label class="lbl" style="flex:1;min-width:160px">Designation'+desSelect('teDes',E.des)+'</label><label class="lbl" style="flex:1;min-width:120px">Qualification<input class="field" id="teQual" value="'+esc(E.qual)+'" list="qualList"></label></div>'+teacherDatalists()+
+      '<div class="row"><label class="lbl" style="flex:1;min-width:180px">Phone<input class="field mono" id="tePhone" type="tel" inputmode="tel" value="'+esc(E.phone||'')+'" placeholder="03001234567" autocomplete="off"></label></div>'+
       (P.emsg?'<p class="hint warn" role="alert">'+esc(P.emsg)+'</p>':'')+
       '<div class="row"><button class="btn primary small" data-act="tesave" data-id="'+esc(r.id)+'"'+(P.busy?' disabled':'')+'>Save</button><button class="btn small" data-act="tecancel">Cancel</button></div></div>';
   }
@@ -3452,7 +3480,7 @@ function viewTeachers(c){
   var h='<div class="stack"><section class="card"><h3>Assign a teacher</h3>'+
   ((ui.tp.list||[]).length?teacherFreeBox('asgQ',true)+'<label class="lbl">Teacher<select class="field" id="asgEmail" data-combo="Type a teacher’s name or department"><option value="">Choose a teacher…</option>'+teacherOptions(A.email,true)+'</select></label><p class="hint">Only teachers with a login are listed. Give a teacher a login from Classes → Assign teacher, or from the Teachers page.</p>':'<label class="lbl">Teacher email<input class="field" id="asgEmail" type="email" inputmode="email" autocapitalize="off" placeholder="name@'+esc(DOMAIN)+'" value="'+esc(A.email)+'"></label>')+
   '<label class="lbl">Teaches from<input class="field mono" id="asgFrom" type="date" value="'+esc(A.from||t)+'"></label>'+
-  '<p class="hint">Assigning adds the teacher to this register. Multi-teacher assignments are supported.</p>'+
+  '<p class="hint">One teacher per register: assigning a new teacher ends the current teacher\'s assignment.</p>'+
   (A.msg?'<p class="hint warn" role="alert">'+esc(A.msg)+'</p>':'')+
   '<div class="row"><button class="btn primary" data-act="asgadd">Assign teacher</button></div></section>'+
   '<section><h3 style="margin-bottom:8px">Teaching history</h3>'+(list.length?'<ul class="list">'+list.map(function(a){
@@ -3469,9 +3497,10 @@ async function refreshAssign(c){
 async function addAssignment(c){
   var A=ui.asg,em=String(A.email||'').trim().toLowerCase(),from=A.from||todayISO();
   var sfx='@'+DOMAIN;
-  if(em.slice(-sfx.length)!==sfx||em.length<sfx.length+2){A.msg='Enter a full @'+DOMAIN+' email address.';return render();}
+  if(!collegeEmail(em)){A.msg='Enter a full @'+DOMAIN+' email address.';return render();}
   var subs=c.subject?[c.subject]:null;
   try{
+    await endOtherTeachers(c.name,em,subs);
     var r=await sb.rpc('assign_teacher',{p_section:c.name,p_email:em,p_from:from,p_subjects:subs});
     if(r.error){A.msg=r.error.message||'Could not save assignment.';}
     else{A.email='';A.msg='';toast('Assigned '+teacherLabel(em)+' from '+fmtShort(from)+'.');await refreshAssign(c);}
@@ -3609,14 +3638,16 @@ async function addTeacher(){
   var P=ui.tp,em=String(P.email||'').trim().toLowerCase(),sfx='@'+DOMAIN,nm=P.name.trim(),dept=P.dept.trim();
   if(!nm){P.msg='Enter the teacher’s name.';return render();}
   if(!dept){P.msg='Choose or type the department.';return render();}
-  if(em&&(em.slice(-sfx.length)!==sfx||em.length<sfx.length+2)){P.msg='Enter a full @'+DOMAIN+' email address, or leave it empty.';return render();}
+  if(em&&!collegeEmail(em)){P.msg='Enter a full @'+DOMAIN+' email address, or leave it empty.';return render();}
   if(em&&String(P.pass||'').length<6){P.msg='The password must be at least 6 characters.';return render();}
+  var ph=String(P.phone||'').trim();
+  if(ph&&!phoneOk(ph)){P.msg='Enter a valid phone number, like 03001234567, or leave it empty.';return render();}
   var was=(ui.tp.gone||[]).filter(function(x){return em?x.email===em:(x.name||'').toLowerCase()===nm.toLowerCase()&&x.department===dept;})[0];
   if(was){P.name='';P.email='';P.des='';P.qual='';P.pass='123456';P.dupOk='';P.addOpen=false;P.msg='';return restoreTeacher(was.id);}
   var dup=(ui.tp.list||[]).filter(function(x){return (x.name||'').toLowerCase()===nm.toLowerCase()&&x.department===dept;})[0];
   if(dup&&P.dupOk!==nm){P.dupOk=nm;P.msg=nm+' is already in '+dept+'. Press Add teacher again to add another person with the same name.';return render();}
   P.msg='';P.busy=true;render();
-  var extra={designation:(P.des||'').trim(),qualification:(P.qual||'').trim()},r,res='';
+  var extra={designation:(P.des||'').trim(),qualification:(P.qual||'').trim(),phone:ph||null},r,res='';
   if(em){
     r=await sb.rpc('add_teacher',{p_email:em,p_name:nm,p_department:dept,p_password:P.pass});
     if(!r.error){res=r.data;r=await sb.from('teachers').update(extra).eq('email',em);}
@@ -3626,15 +3657,17 @@ async function addTeacher(){
   P.busy=false;
   if(r.error){console.error(r.error);P.msg=r.error.message||'Could not add the teacher.';return render();}
   toast(!em?'Added '+nm+' to '+dept+'. Give them a login when you assign a register.':res==='created'?'Added '+nm+'. They can sign in with '+em+'.':'Added '+nm+'. They already had a login, so their password was not changed.');
-  P.name='';P.email='';P.des='';P.qual='';P.pass='123456';P.dupOk='';P.addOpen=false;
+  P.name='';P.email='';P.des='';P.qual='';P.phone='';P.pass='123456';P.dupOk='';P.addOpen=false;
   P.dopen=P.dopen||{};P.dopen[dept]=true;
   await loadTeachers();
 }
 async function saveTeacherEdit(id){
   var P=ui.tp,E=P.edit,nm=(E.name||'').trim(),dept=(E.dept||'').trim();
   if(!nm||!dept){P.emsg='Name and department are required.';return render();}
+  var ph=String(E.phone||'').trim();
+  if(ph&&!phoneOk(ph)){P.emsg='Enter a valid phone number, like 03001234567, or leave it empty.';return render();}
   P.busy=true;render();
-  var r=await sb.from('teachers').update({name:nm,department:dept,designation:(E.des||'').trim(),qualification:(E.qual||'').trim()}).eq('id',id);
+  var r=await sb.from('teachers').update({name:nm,department:dept,designation:(E.des||'').trim(),qualification:(E.qual||'').trim(),phone:ph||null}).eq('id',id);
   P.busy=false;
   if(r.error){P.emsg=r.error.message||'Could not save.';return render();}
   P.edit=null;P.emsg='';P.dopen=P.dopen||{};P.dopen[dept]=true;toast('Saved '+nm+(dept?' ('+dept+')':'')+'.');await loadTeachers();
@@ -3914,7 +3947,7 @@ document.addEventListener('click',async function(e){
     case 'admmanage':ui.view='manage';ui.adm.msg='';render();loadAdmins();break;
     case 'admadd':{
       var em=String(ui.adm.newEmail||'').trim().toLowerCase();
-      if(em.slice(-('@'+DOMAIN).length)!=='@'+DOMAIN||em.length<('@'+DOMAIN).length+2){ui.adm.msg='Enter a full @'+DOMAIN+' email address.';render();break;}
+      if(!collegeEmail(em)){ui.adm.msg='Enter a full @'+DOMAIN+' email address.';render();break;}
       sb.from('admins').insert({email:em,role:ui.adm.newRole==='admin'?'admin':'manager',added_by:ui.email}).then(function(r){
         if(r.error){ui.adm.msg=/duplicate/i.test(r.error.message)?'That person is already an admin.':'Could not add the admin.';render();}
         else{ui.adm.newEmail='';ui.adm.msg='';loadAdmins();}
@@ -3977,11 +4010,11 @@ document.addEventListener('click',async function(e){
       var ck=t.getAttribute('data-k'),cid2=t.getAttribute('data-id'),cx=cid2?tById(cid2):null;
       if(ui.tp.open===ck&&(!cx||(ui.tp.edit&&ui.tp.edit.id===cx.id))){ui.tp.open='';ui.tp.edit=null;ui.tp.emsg='';render();break;}
       ui.tp.open=ck;ui.tp.cl=null;ui.tp.cid='';ui.tp.armed='';ui.tp.lmsg='';ui.tp.lEmail='';ui.tp.lPass='123456';ui.asg.msg='';ui.tp.emsg='';
-      ui.tp.edit=cx?{id:cx.id,name:cx.name||'',dept:cx.department||'',des:normDes(cx.designation),qual:cx.qualification||''}:null;
+      ui.tp.edit=cx?{id:cx.id,name:cx.name||'',dept:cx.department||'',des:normDes(cx.designation),qual:cx.qualification||'',phone:cx.phone||''}:null;
       render();
       var ten=document.getElementById('teName');if(ten){ten.focus();ten.select();ten.scrollIntoView({block:'center',behavior:'smooth'});}
       break;}
-    case 'teedit':{var ex=tById(t.getAttribute('data-id'));if(ex){ui.tp.edit={id:ex.id,name:ex.name||'',dept:ex.department||'',des:normDes(ex.designation),qual:ex.qualification||''};ui.tp.emsg='';render();}break;}
+    case 'teedit':{var ex=tById(t.getAttribute('data-id'));if(ex){ui.tp.edit={id:ex.id,name:ex.name||'',dept:ex.department||'',des:normDes(ex.designation),qual:ex.qualification||'',phone:ex.phone||''};ui.tp.emsg='';render();}break;}
     case 'tesave':saveTeacherEdit(t.getAttribute('data-id'));break;
     case 'tecancel':ui.tp.edit=null;ui.tp.emsg='';render();break;
     case 'clopen':{var clx=tById(t.getAttribute('data-id'));if(clx&&isMgr()){ui.tp.cl={id:clx.id,email:clx.email||'',pass:'',msg:'',busy:false};render();var cle=document.getElementById('clEmail');if(cle)cle.focus();}break;}
@@ -4448,6 +4481,8 @@ document.addEventListener('input',function(e){
     case 'tpName':ui.tp.name=t.value;break;
     case 'tpDes':ui.tp.des=t.value;break;
     case 'tpQual':ui.tp.qual=t.value;break;
+    case 'tpPhone':ui.tp.phone=t.value;break;
+    case 'tePhone':if(ui.tp.edit)ui.tp.edit.phone=t.value;break;
     case 'teName':if(ui.tp.edit)ui.tp.edit.name=t.value;break;
     case 'teDept':if(ui.tp.edit)ui.tp.edit.dept=t.value;break;
     case 'teDes':if(ui.tp.edit)ui.tp.edit.des=t.value;break;
