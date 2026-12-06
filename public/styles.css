@@ -346,7 +346,37 @@ table.marks tr.chg td:first-child{box-shadow:inset 3px 0 0 var(--lf)}
 .yeartabs button{display:grid;gap:2px;justify-items:center;padding:12px 8px;min-height:64px;border:2px solid var(--line);border-radius:14px;background:var(--surface);color:var(--muted);font:700 16px var(--font-display)}
 .yeartabs button:hover{border-color:var(--accent)}
 .yeartabs .ycount{font:500 12px var(--font-body)}
-.yeartabs button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.yeartabs button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);box-shadow:0 4px 14px color-mix(in srgb,var(--accent) 35%,transparent)}
+.yeartabs button{cursor:pointer;transition:border-color .15s,background .15s}
+.yeartabs button[aria-pressed="false"] span:first-child{color:var(--ink)}
+
+/* student count on a section tile: opens the section's student list */
+.chip.stcount{cursor:pointer;border:1px solid transparent;font-size:12px;padding:4px 10px;transition:background .15s,color .15s,box-shadow .15s}
+.chip.stcount:hover,.chip.stcount:focus-visible{background:var(--accent);color:var(--accent-ink);box-shadow:0 2px 8px color-mix(in srgb,var(--accent) 35%,transparent);text-decoration:underline}
+
+/* student search on Sections */
+.sq{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.sq .field[type=search]{font-size:16px}
+.sq-res{margin-top:8px;max-height:420px;overflow-y:auto}
+.sq-res li{padding:0}
+.sq-hit{width:100%;display:grid;grid-template-columns:72px minmax(0,1fr) minmax(0,40%);gap:10px;align-items:center;text-align:left;padding:10px 12px;background:none;border:0;border-radius:10px;color:inherit;font:inherit;cursor:pointer}
+.sq-hit:hover,.sq-hit:focus-visible{background:var(--surface2)}
+.sq-where{text-align:right}
+@media (max-width:640px){.sq-hit{grid-template-columns:60px minmax(0,1fr)}.sq-where{grid-column:2;text-align:left}}
+li.sq-flash{animation:qeFlash 2.4s ease-out}
+
+/* shimmer loading placeholders */
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.skel{display:block;border-radius:8px;background:linear-gradient(90deg,var(--surface2) 0%,color-mix(in srgb,var(--surface2) 40%,var(--surface)) 50%,var(--surface2) 100%);background-size:200% 100%;animation:shimmer 1.2s ease-in-out infinite}
+.skel-tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.skel-tabs .skel{height:64px;border-radius:14px}
+.skel-list{list-style:none;padding:0;margin:0}
+.skel-card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px;display:grid;gap:10px}
+.skel-title{height:18px;width:45%}
+.skel-line{height:12px;width:80%}
+.skel-line.short{width:55%}
+@keyframes shimmer{0%{background-position:100% 0}100%{background-position:-100% 0}}
+@media (prefers-reduced-motion:reduce){.skel{animation:none}}
 
 /* print helpers */
 .printonly{display:none}
@@ -370,9 +400,11 @@ table.marks tr.chg td:first-child{box-shadow:inset 3px 0 0 var(--lf)}
 }
 
 /* Edit students: roll · name · shift · remove */
-.srow-edit:has(.shiftsel){grid-template-columns:84px minmax(0,1fr) 120px auto}
-.shiftsel{min-height:36px;padding:4px 8px}
-@media (max-width:480px){.srow-edit:has(.shiftsel){grid-template-columns:72px minmax(0,1fr);}.srow-edit:has(.shiftsel) .shiftsel{grid-column:1}}
+.srow-edit:has(.shiftseg){grid-template-columns:84px minmax(0,1fr) 156px 92px}
+.shiftseg{padding:2px;gap:2px}
+.shiftseg button{min-height:32px;padding:0 8px;font-size:13px;white-space:nowrap}
+.lbl .shiftseg{margin-top:4px}
+@media (max-width:640px){.srow-edit:has(.shiftseg){grid-template-columns:72px minmax(0,1fr) 92px}.srow-edit:has(.shiftseg) .shiftseg{grid-column:1/3}}
 
 /* print button at the end of a report */
 .printbar{justify-content:center;margin-top:4px}
@@ -704,3 +736,20 @@ table.marks tr.qeflash td{animation:qeFlash 1.6s ease-out}
 .rs-board{margin:0 0 12px;padding:10px 14px;border-radius:10px;background:var(--accent-tint);color:var(--ink);font-size:14px}
 @media print{.rs-board{background:#fff;border:1px solid #bbb;font-size:12px;padding:6px 10px;margin:0 0 8px}}
 @media print{.rs-stats{grid-template-columns:repeat(5,1fr)}.rs-stat-v{font-size:15px}.rs-chart svg{max-width:320px}.rs-chart{margin:0 0 6px}}
+/* Morning / Evening tag next to a section or class name */
+.chip.shtag{vertical-align:middle;font-size:12px;padding:2px 9px;margin-left:4px}
+.chip.shtag.mo{background:#FFF4D6;color:#7A5200}
+.chip.shtag.ev{background:#E4E3FB;color:#3A2E8C}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .chip.shtag.mo{background:#4A3A10;color:#FFE2A0}:root:not([data-theme="light"]) .chip.shtag.ev{background:#2E2A5E;color:#D3CFFF}}
+:root[data-theme="dark"] .chip.shtag.mo{background:#4A3A10;color:#FFE2A0}
+:root[data-theme="dark"] .chip.shtag.ev{background:#2E2A5E;color:#D3CFFF}
+.chip.shtag{font-family:var(--font-body);font-weight:600}
+/* Classes: drag to reorder */
+.cdrag{transition:box-shadow .15s,opacity .15s}
+.cdrag.dragging{opacity:.45}
+.cdrag.drop-before{box-shadow:0 -3px 0 0 var(--accent)}
+.cdrag.drop-after{box-shadow:0 3px 0 0 var(--accent)}
+.draghandle{flex:none;width:28px;height:36px;margin:-4px 0 0 -8px;border:0;background:transparent;border-radius:8px;cursor:grab;color:var(--muted);display:flex;align-items:center;justify-content:center}
+.draghandle svg{width:18px;height:18px;fill:currentColor}
+.draghandle:hover{background:var(--surface2);color:var(--ink)}
+.draghandle:active{cursor:grabbing}
