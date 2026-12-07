@@ -2,7 +2,7 @@ import "./globals.css";
 
 export const metadata = {
   title: "Hazri Register",
-  description: "Class attendance for teachers.",
+  description: "Attendance, exam marks and results for teachers and the registrar.",
 };
 
 export const viewport = {
@@ -23,7 +23,7 @@ export default function RootLayout({ children }) {
           rel="stylesheet"
           href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=IBM+Plex+Mono:wght@400;500&family=Public+Sans:wght@400;500;600&display=swap"
         />
-        <link rel="stylesheet" href="/styles.css?v=20261207h" />
+        <link rel="stylesheet" href="/styles.css?v=20261207l" />
       </head>
       <body>{children}</body>
     </html>

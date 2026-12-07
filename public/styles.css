@@ -822,3 +822,20 @@ table.marks tr.qeflash td{animation:qeFlash 1.6s ease-out}
 .dist-key i{display:inline-block;width:10px;height:10px;border-radius:3px}
 .dist-key i.P{background:var(--pf)} .dist-key i.L{background:var(--lf)}
 @media (max-width:640px){.dist-tbl .dist-bcol{display:none}}
+/* "Live" dot beside the app name while realtime updates are connected. */
+.live-dot{display:inline-flex;align-items:center;gap:5px;margin-left:8px;padding:1px 8px;border-radius:99px;background:var(--pt);color:var(--pi);font:600 11px var(--font-mono);vertical-align:middle}
+.live-dot::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--pi);animation:livepulse 2s ease-in-out infinite}
+@keyframes livepulse{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.live-dot::before{animation:none}}
+/* Sign-in: "Forgot your password?" */
+.forgot{margin-top:4px}
+.forgot summary{cursor:pointer;color:var(--accent);font-size:14px;font-weight:500;width:max-content}
+.forgot summary:hover{text-decoration:underline}
+.forgot[open] summary{margin-bottom:6px}
+.forgot .hint{margin:4px 0 0}
+/* Sign-in page in the middle of the screen, both ways. */
+.signin{min-height:100vh;min-height:100dvh;align-content:center;padding:24px 16px calc(24px + env(safe-area-inset-bottom,0px));padding-top:calc(24px + env(safe-area-inset-top,0px));box-sizing:border-box;width:100%}
+.signin > div:first-child{text-align:center}
+.signin .forgot summary{margin:0 auto}
+.signin .forgot[open]{text-align:center}
+body:has(.signin){padding-block:0}

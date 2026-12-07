@@ -1822,6 +1822,29 @@ function quietRefresh(maxAge){
 document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')quietRefresh(30000);});
 window.addEventListener('focus',function(){quietRefresh(30000);});
 setInterval(function(){if(document.visibilityState==='visible')quietRefresh(120000);},30000);
+/* ---------- live updates: when anyone saves marks, attendance, students, exams or settings, every open page reloads
+   its data quietly within a few seconds (Supabase realtime; needs realtime.sql run once). Changes come in bursts,
+   e.g. while a teacher types, so reloads wait 1.5 s for quiet and run at most once every 10 s. They also wait while
+   this user is typing or has unsaved work (refreshBlocked); the 2-minute refresh above is the fallback. ---------- */
+var LIVE_TABLES=['exam_marks','monthly_totals','attendance_days','students','classes','class_teachers','exams','app_settings','notifications','marks_change_requests','attendance_months','programs'];
+var liveCh=null,liveTimer=null,liveState='';
+function liveStart(){
+  if(liveCh||ui.auth!=='in'||!sb.channel)return;
+  liveCh=sb.channel('live-'+Math.random().toString(36).slice(2));
+  LIVE_TABLES.forEach(function(t){liveCh.on('postgres_changes',{event:'*',schema:'public',table:t},liveKick);});
+  liveCh.subscribe(function(st){var was=liveState;liveState=st;if((was==='SUBSCRIBED')!==(st==='SUBSCRIBED'))liveBadge();});
+}
+function liveStop(){clearTimeout(liveTimer);liveTimer=null;if(liveCh){try{sb.removeChannel(liveCh);}catch(e){}liveCh=null;}liveState='';}
+function liveKick(){clearTimeout(liveTimer);liveTimer=setTimeout(liveRun,1500);}
+function liveRun(){
+  liveTimer=null;if(ui.auth!=='in')return;
+  var wait=refreshing||refreshBlocked()?3000:Math.max(0,10000-(Date.now()-lastLoad));
+  if(wait){liveTimer=setTimeout(liveRun,wait);return;}
+  quietRefresh(0);
+}
+/* The "Live" dot in the menu, updated without a full redraw. */
+function liveHtml(){return liveState==='SUBSCRIBED'?'<span class="live-dot" title="Live: changes by others appear within seconds">Live</span>':'';}
+function liveBadge(){var el=document.getElementById('liveBadge');if(el)el.innerHTML=liveHtml();}
 function startLoad(){
   ui.loading=true;ui.loadError='';render();
   ui.mustPw=false;
@@ -2146,10 +2169,12 @@ function topbar(title,sub,back,noShift){
     '<span class="save'+(ui.save==='error'?' err':'')+'" id="saveState" aria-live="polite">'+saveText()+'</span></header>';
 }
 function viewSignIn(){
-  return '<main class="signin"><div><h1>GCS Register</h1><p class="muted" style="margin-top:6px">Class attendance for teachers.</p></div>'+
+  return '<main class="signin"><div><h1>GCS Register</h1><p class="muted" style="margin-top:6px">Attendance, exam marks and results for teachers and the registrar.</p></div>'+
     '<form class="card" id="loginForm" autocomplete="on"><label class="lbl">Username<input class="field" id="loginEmail" type="email" inputmode="email" autocapitalize="off" autocomplete="username" placeholder="name@'+esc(DOMAIN)+'" value="'+esc(ui.loginEmail||'')+'" required></label>'+
     '<label class="lbl">Password<input class="field" id="loginPass" type="password" autocomplete="current-password" value="'+esc(ui.loginPass||'')+'" required></label>'+
-    '<button class="btn primary" type="submit"'+(ui.signingIn?' disabled':'')+'>'+(ui.signingIn?'Signing in…':'Sign in')+'</button></form>'+
+    '<button class="btn primary" type="submit"'+(ui.signingIn?' disabled':'')+'>'+(ui.signingIn?'Signing in…':'Sign in')+'</button>'+
+    /* No self-service reset: the registrar sets a new password for the teacher. */
+    '<details class="forgot"><summary>Forgot your password?</summary><p class="hint">Contact the registrar&#39;s office. The registrar will set a new password for you, which you can change after signing in (menu → Change password).</p>'+'</details></form>'+
     (GOOGLE_LOGIN?'<button class="btn" data-act="signin">Sign in with Google</button>':'')+
     (ui.authError?'<p class="hint warn" role="alert">'+esc(ui.authError)+'</p>':'')+'</main>';
 }
@@ -2198,7 +2223,7 @@ function navSection(){
 }
 function viewNav(){
   var cur=navSection(),role=ui.admin?(ui.admin.super?'Super admin':ui.admin.manager?'Manager':'Admin'):'Teacher';
-  return '<nav class="nav" aria-label="Main menu"><div class="brand">GCS Register'+(S.demo?' <span class="demo-badge" title="Demo mode is on: test marks and attendance are shown">DEMO</span>':'')+'</div>'+
+  return '<nav class="nav" aria-label="Main menu"><div class="brand">GCS Register'+(S.demo?' <span class="demo-badge" title="Demo mode is on: test marks and attendance are shown">DEMO</span>':'')+'<span id="liveBadge">'+liveHtml()+'</span></div>'+
     shiftSeg()+navItems().map(function(n){
     return '<button data-act="nav" data-v="'+n.v+'"'+(cur===n.v?' aria-current="page"':'')+'><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICONS[n.icon||n.v]+'</svg><span>'+esc(n.label)+'</span>'+(n.badge?'<span class="badge" aria-label="'+n.badge+' new">'+n.badge+'</span>':'')+'</button>';
   }).join('')+'<div class="who"><b>'+esc(role)+'</b><br>'+esc(ui.email)+'<br><button class="linkbtn" data-act="nav" data-v="password">Change password</button><br><button class="linkbtn" data-act="signout">Sign out</button></div></nav>';
@@ -4694,6 +4719,7 @@ function enhanceCombos(root){
   });
 }
 function render(){
+  if(ui.auth==='in')liveStart();else if(liveCh)liveStop();
   wrapAll();SHIFT_GEN++; /* new or reloaded classes get the shift view; edits to a student's shift show at once */
   var ae=document.activeElement,fid=ae&&ae.id?ae.id:null,ss=null,se=null;
   try{if(fid&&ae.selectionStart!=null){ss=ae.selectionStart;se=ae.selectionEnd;}}catch(e){}
