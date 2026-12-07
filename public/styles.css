@@ -753,3 +753,72 @@ table.marks tr.qeflash td{animation:qeFlash 1.6s ease-out}
 .draghandle svg{width:18px;height:18px;fill:currentColor}
 .draghandle:hover{background:var(--surface2);color:var(--ink)}
 .draghandle:active{cursor:grabbing}
+/* Exam "By teacher" rows: green when submitted, red when not, amber when partly entered. */
+.subrows button.s-done,.subrows button.s-done:hover{background:var(--pt);box-shadow:inset 4px 0 0 var(--pi)}
+.subrows button.s-none,.subrows button.s-none:hover{background:var(--at);box-shadow:inset 4px 0 0 var(--ai)}
+.subrows button.s-part,.subrows button.s-part:hover{background:var(--lt);box-shadow:inset 4px 0 0 var(--li)}
+.subrows button.s-done:hover,.subrows button.s-none:hover,.subrows button.s-part:hover{filter:brightness(.97)}
+/* Exam "By teacher" filter tiles. */
+.tally.tfilter{grid-template-columns:repeat(3,1fr)}
+.tally button{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:8px 10px;display:grid;text-align:left;cursor:pointer;color:inherit;font:inherit}
+.tally button:hover{background:var(--accent-tint)}
+.tally button[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.tally button.P[aria-pressed="true"]{background:var(--pt);border-color:var(--pi);box-shadow:inset 0 0 0 1px var(--pi)}
+.tally button.A[aria-pressed="true"]{background:var(--at);border-color:var(--ai);box-shadow:inset 0 0 0 1px var(--ai)}
+.tqsearch{display:block}
+.tqsearch .field{width:100%}
+.tq-item[hidden],.tq-none[hidden]{display:none!important}
+.tqcounts{display:inline-flex;gap:14px;white-space:nowrap}
+/* Done tiles/counts are always green, Left always red. */
+.tally button.P{background:var(--pt);border-color:var(--pi);color:var(--pi)}
+.tally button.A{background:var(--at);border-color:var(--ai);color:var(--ai)}
+.tally button.P small,.tally button.P .hint{color:var(--pi)}
+.tally button.A small,.tally button.A .hint{color:var(--ai)}
+.tally button.P:hover,.tally button.A:hover{filter:brightness(.96)}
+.tally button.P[aria-pressed="true"],.tally button.A[aria-pressed="true"]{box-shadow:inset 0 0 0 2px currentColor}
+.tally button:not(.P):not(.A)[aria-pressed="true"]{box-shadow:inset 0 0 0 2px var(--accent)}
+.tilebar{margin-top:6px;width:100%;height:6px;background:var(--line)}
+.tqcounts > span{padding:2px 8px;border-radius:99px;background:var(--surface2)}
+.tqcounts .cnt-done{background:var(--pt);color:var(--pi)}
+.tqcounts .cnt-left{background:var(--at);color:var(--ai)}
+.tqcounts .cnt-left.zero{background:var(--surface2);color:var(--muted)}
+/* Registrar Results page: one row per student, one column per subject. */
+.tally.rsfilter{grid-template-columns:repeat(5,1fr)}
+.tally button.L{background:var(--lt);border-color:var(--li);color:var(--li)}
+.tally button.L small{color:var(--li)}
+.tally button.L[aria-pressed="true"]{box-shadow:inset 0 0 0 2px currentColor}
+@media (max-width:720px){.tally.rsfilter{grid-template-columns:repeat(2,1fr)}}
+.rs-tbl th{vertical-align:bottom;white-space:nowrap}
+.rs-tbl th .rs-sh{display:block}
+.rs-tbl th .hint{display:block;font-weight:400;font-size:11px}
+.rs-tbl th .linkbtn{font-size:12px}
+.rs-tbl td{white-space:nowrap}
+.rs-mark{all:unset;cursor:pointer;display:block;min-width:2.5em;padding:3px 6px;border-radius:6px;font-family:var(--font-mono)}
+.rs-mark:hover,.rs-mark:focus-visible{background:var(--accent-tint);outline:2px solid var(--accent);outline-offset:-2px}
+.rs-tbl td.rs-fail{background:var(--at);color:var(--ai);font-weight:600}
+.rs-tbl td.rs-ab{background:var(--lt);color:var(--li)}
+.rs-tbl td.rs-none{color:var(--muted);font-style:italic}
+.rs-tbl td.rs-ed{display:flex;align-items:center;gap:4px}
+.rs-tbl td.rs-ed .field{width:5em;padding:4px 6px}
+.rs-tbl tr.rs-rowfail td:first-child{box-shadow:inset 3px 0 0 var(--ai)}
+/* Dashboard tiles: Morning / Evening split under each total; the chosen shift is highlighted. */
+.shsplit{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;font-size:12px;color:var(--muted)}
+.shsplit > span{padding:2px 8px;border-radius:99px;background:var(--surface2)}
+.shsplit > span b{font:600 12px var(--font-mono);color:var(--ink,inherit)}
+.shsplit > span.cur{background:var(--accent-tint);color:var(--accent)}
+.shsplit > span.cur b{color:var(--accent)}
+/* Dashboard: students by programme and section. */
+.dist-year{margin:14px 0 6px;font-size:15px}
+.dist-year .hint{font-weight:400;margin-left:6px}
+.dist-tbl td,.dist-tbl th{white-space:nowrap}
+.dist-tbl .dist-bcol{width:40%;min-width:120px}
+.dist-bar{height:8px;width:100%}
+.dist-tog{display:inline-flex;align-items:center;gap:8px;text-decoration:none;color:inherit;font-weight:600}
+.dist-tog .chev{margin-top:0}
+.dist-tog[aria-expanded="true"] .chev::after{transform:rotate(45deg);left:7px;top:5px}
+.dist-sec td:first-child{padding-left:42px;color:var(--muted)}
+.dist-sec td{font-size:13px;background:var(--surface2)}
+.dist-key{display:inline-flex;align-items:center;gap:4px;margin-left:6px}
+.dist-key i{display:inline-block;width:10px;height:10px;border-radius:3px}
+.dist-key i.P{background:var(--pf)} .dist-key i.L{background:var(--lf)}
+@media (max-width:640px){.dist-tbl .dist-bcol{display:none}}
