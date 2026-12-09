@@ -862,3 +862,61 @@ body:has(.signin){padding-block:0}
 div.lbl .yearpills{font-size:14px;font-weight:500}
 .chip.lvchip{vertical-align:middle;font-size:11px}
 .chip.lvchip.bs{background:color-mix(in srgb,var(--accent) 14%,var(--surface2));color:var(--accent)}
+
+/* Marks entry: fixed columns so the % text (e.g. "8% · Fail") never shifts the layout. */
+table.marks.mk4{table-layout:fixed;width:100%}
+table.marks.mk4 th:nth-child(1){width:18%}
+table.marks.mk4 th:nth-child(3){width:220px}
+table.marks.mk4 th:nth-child(4){width:120px}
+table.marks.mk4 td:nth-child(2){overflow-wrap:anywhere}
+@media (max-width:640px){table.marks.mk4{min-width:520px}table.marks.mk4 th:nth-child(3){width:180px}table.marks.mk4 th:nth-child(4){width:96px}}
+
+/* Teacher removal, tucked away at the bottom of a teacher's details. */
+details.dangerzone{margin-top:14px;border-top:1px solid var(--line,rgba(127,127,127,.25));padding-top:8px}
+details.dangerzone>summary{cursor:pointer;font-size:13px;color:var(--muted,#888);width:max-content}
+details.dangerzone[open]>summary{margin-bottom:6px}
+
+/* Disabled WhatsApp icon that opens "Add phone number" (registrar). */
+button.waicon{border:0;font:inherit;padding:0}
+button.waicon.off{cursor:pointer;opacity:.75;position:relative}
+button.waicon.off:hover,button.waicon.off:focus-visible{opacity:1;color:var(--text,inherit)}
+button.waicon.off::after{content:'+';position:absolute;top:4px;right:6px;font-weight:700;font-size:13px;line-height:1}
+
+/* Course code above the course name in exam grid headers. */
+.ccode{display:inline-block;font-weight:700;color:var(--accent);letter-spacing:.04em;margin-bottom:2px}
+
+/* Exam grid: course code, course name and cell contents line up on the left. */
+table.grid th,table.grid td{text-align:left}
+table.grid .gcell{align-items:flex-start;justify-items:start;text-align:left}
+
+/* The "add phone" WhatsApp button sits beside a register row: keep it a 48px icon, not a full-width row button. */
+.subrows button.waicon:not(.btn){flex:none;width:48px;display:inline-flex;justify-content:center;padding:0;gap:0;border-radius:10px;background:var(--surface2)}
+.subrows button.waicon:not(.btn):hover{background:var(--accent-tint)}
+
+/* Exam grid tile: change-teacher icon at the top right. */
+.gcell{position:relative}
+.gcell .gtop{display:block}
+.gcell .gtop.hasre{padding-right:30px}
+.gcell .greassign{position:absolute;top:6px;right:6px}
+.gcell .greassign{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:1px solid var(--line);border-radius:7px;background:var(--surface2);color:var(--muted);cursor:pointer}
+.gcell .greassign:hover,.gcell .greassign:focus-visible{color:var(--accent);border-color:var(--accent)}
+
+/* Teacher picker: mark teachers who cannot sign in yet. */
+.ctx-tlist .nologin-chip{font-size:11px;padding:1px 6px;margin-left:4px;color:var(--muted)}
+
+/* Results sheet: subject teacher under each subject heading. */
+.rs-tbl th .rs-tch{display:block;font-size:12px;font-weight:600;text-transform:none;letter-spacing:0;color:var(--pf,#3fb950)}
+.rs-tbl th .rs-tch.none{color:var(--muted)}
+
+/* Results sheet: a subject with no marks yet blinks red. */
+.rs-tbl th .rs-ne{display:block;font-weight:700;color:var(--af,#e5534b);animation:rsBlink 1.1s ease-in-out infinite}
+@keyframes rsBlink{0%,100%{opacity:1}50%{opacity:.2}}
+@media (prefers-reduced-motion:reduce){.rs-tbl th .rs-ne{animation:none}}
+@media print{.rs-tbl th .rs-ne{animation:none}}
+
+/* Switching Intermediate / BS (Exams, Teachers): the new list fades and slides in. */
+.pane-in>.seg~*,section.pane-in{animation:paneIn .32s cubic-bezier(.2,.7,.2,1) both}
+.pane-in>.seg~*:nth-child(3){animation-delay:.04s}
+.pane-in>.seg~*:nth-child(n+4){animation-delay:.08s}
+@keyframes paneIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.pane-in>.seg~*,section.pane-in{animation:none}}

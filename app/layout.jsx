@@ -23,7 +23,7 @@ export default function RootLayout({ children }) {
           rel="stylesheet"
           href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=IBM+Plex+Mono:wght@400;500&family=Public+Sans:wght@400;500;600&display=swap"
         />
-        <link rel="stylesheet" href="/styles.css?v=20261209a" />
+        <link rel="stylesheet" href="/styles.css?v=20261210b" />
       </head>
       <body>{children}</body>
     </html>

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 const scripts = [
   "/supabase.js",
   "/xlsx.js",
-  "/app.js?v=20261209a",
+  "/app.js?v=20261210e",
 ];
 
 let appLoad;
