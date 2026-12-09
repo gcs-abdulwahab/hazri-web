@@ -133,7 +133,27 @@ var ui={auth:'loading',email:'',userId:null,authError:'',loading:false,loadError
   asg:{email:'',from:'',msg:''},imp:null,admin:null,adm:{rows:null,loading:false,err:'',group:'section',teacher:'',list:null,newEmail:'',msg:''},admC:null,
   draft:null,lastTop:'home',cFilter:'First Year',tp:{list:null,err:'',name:'',dept:'',email:'',pass:START_PW,msg:'',busy:false,open:'',cid:'',from:'',armed:'',secK:'',subSel:''},addText:'',gen:{from:'',to:'',step:'1',skip:''},
   secM:{filterProg:'all',filterYear:'First Year',openSec:'',createOpen:false,createHead:'',createName:'',createMsg:'',renameOpen:false,renameVal:'',renameMsg:'',delConfirm:false,stAddOpen:false,stRoll:'',stName:'',stMsg:'',bulkOpen:false,bulkText:'',bulkProg:null,renameBusy:'',delBusy:'',delMsg:'',dupOpen:false,dupName:'',dupTeachers:true,dupStudents:false,dupBusy:null,dupMsg:'',editRoll:null,editRollVal:'',editNameVal:'',armedRoll:null,tPickOpen:false,tFrom:todayISO(),selectedTids:{},tMsg:'',subSel:''}};
-var YEARS=['First Year','Second Year'];
+/* Intermediate years and BS semesters. A class name starts with one of these, e.g. "1st Semester · BSCS · Section G1". */
+var INTER_YEARS=['First Year','Second Year'],BS_YEARS=['1st Semester','3rd Semester','5th Semester','7th Semester'],YEARS=INTER_YEARS.concat(BS_YEARS);
+var LEVEL_LABEL={inter:'Intermediate',bs:'BS'};
+function yearLevel(y){return BS_YEARS.indexOf(y)>=0?'bs':'inter';}
+function levelYears(l){return l==='bs'?BS_YEARS:INTER_YEARS;}
+/* An exam is for Intermediate (First and Second Year) or for BS (the semesters); it only reaches registers of its level. */
+function exLevel(ex){return ex&&ex.level==='bs'?'bs':'inter';}
+function exFits(c,ex){return !ex||yearLevel(yearOf(c.name))===exLevel(ex);}
+function exYears(ex){return ex?levelYears(exLevel(ex)):YEARS;}
+/* Big year tabs, Intermediate and BS in two groups. sub(y) gives an optional small second line. */
+function yearTabs(cur,act,sub,years){
+  var g=['inter','bs'].map(function(l){var ys=(years||YEARS).filter(function(y){return yearLevel(y)===l;});return ys.length?{l:l,ys:ys}:null;}).filter(Boolean);
+  return '<div class="yeargroups">'+g.map(function(x){return '<div class="ygroup ygroup-'+x.l+'">'+(g.length>1?'<span class="ylab">'+LEVEL_LABEL[x.l]+'</span>':'')+
+    '<nav class="yeartabs n'+x.ys.length+'" aria-label="'+LEVEL_LABEL[x.l]+' year">'+x.ys.map(function(y){return '<button data-act="'+act+'" data-v="'+esc(y)+'" aria-pressed="'+(cur===y)+'"><span>'+esc(y)+'</span>'+(sub?'<span class="ycount">'+sub(y)+'</span>':'')+'</button>';}).join('')+'</nav></div>';}).join('')+'</div>';
+}
+/* Small year buttons for forms and pickers, in the same two groups. */
+function yearPills(cur,act,dis,years){
+  var g=['inter','bs'].map(function(l){var ys=(years||YEARS).filter(function(y){return yearLevel(y)===l;});return ys.length?{l:l,ys:ys}:null;}).filter(Boolean);
+  return '<span class="yearpills">'+g.map(function(x){return '<span class="tabs" role="group" aria-label="'+LEVEL_LABEL[x.l]+'">'+(g.length>1?'<span class="tabs-lab" aria-hidden="true">'+LEVEL_LABEL[x.l]+'</span>':'')+
+    x.ys.map(function(y){return '<button type="button" data-act="'+act+'" data-v="'+esc(y)+'" aria-pressed="'+(cur===y)+'"'+(dis?' disabled':'')+'>'+esc(y)+'</button>';}).join('')+'</span>';}).join('')+'</span>';
+}
 var PROGRAMS_BUILTIN=['FSc Pre-Engineering','FSc Pre-Medical','ICS Physics','ICS Statistics','ICS Economics','I.Com','FA General Science','FA Humanities'];
 var PROGRAM_SUBJECTS={'FSc Pre-Engineering':['Physics','Chemistry','Mathematics'],'FSc Pre-Medical':['Physics','Chemistry','Biology'],
   'ICS Physics':['Computer Science','Mathematics','Physics'],'ICS Statistics':['Computer Science','Mathematics','Statistics'],'ICS Economics':['Computer Science','Mathematics','Economics'],
@@ -141,9 +161,10 @@ var PROGRAM_SUBJECTS={'FSc Pre-Engineering':['Physics','Chemistry','Mathematics'
 /* Class names (programmes) come from the programs table once programs.sql has run; until then the built-in list. */
 function progList(){
   if(S.programs&&S.programs.length)return S.programs;
-  return PROGRAMS_BUILTIN.map(function(n,i){return {id:'',name:n,subjects:PROGRAM_SUBJECTS[n]||[],core:true,sort_no:i};});
+  return PROGRAMS_BUILTIN.map(function(n,i){return {id:'',name:n,subjects:PROGRAM_SUBJECTS[n]||[],core:true,sort_no:i,level:'inter'};});
 }
-function progNames(){return progList().map(function(p){return p.name;});}
+/* All class names, or (given a year) only those of that year's level: Intermediate or BS. */
+function progNames(year){var l=year?yearLevel(year):'';return progList().filter(function(p){return !l||(p.level==='bs'?'bs':'inter')===l;}).map(function(p){return p.name;});}
 function progByName(n){return progList().filter(function(p){return p.name===n;})[0]||null;}
 /* ---------- monthly attendance: the registrar enables months; teachers enter totals per register ---------- */
 function mtOf(cid,m){return (S.mt&&S.mt[cid]&&S.mt[cid][m])||null;}
@@ -285,7 +306,8 @@ function monthProgress(list,m){
 function myRegs(){return classList().filter(function(c){return seesAllMonths()||isMine(c);});}
 /* HQ (Holy Quran) is attendance only: it has no marks, so it is left out of everything to do with exams. */
 function noMarks(c){return /^(hq|holy quran|quran|tarjama?[ -]?(tul|ul)[ -]?quran|translation of (the )?holy quran)$/i.test(String(c&&c.subject||'').trim());}
-function examRegs(){return myRegs().filter(function(c){return !noMarks(c);});}
+/* Registers with marks; given an exam, only those of its level (Intermediate or BS). */
+function examRegs(ex){return myRegs().filter(function(c){return !noMarks(c)&&exFits(c,ex);});}
 function viewAtt(){
   var mgr=isMgr(),h=topbar('Attendance',mgr?'Add months and open them for teachers':'Months open for entry',false),wait=loadingBody();
   if(wait)return h+wait;
@@ -346,7 +368,7 @@ function viewAttMonth(){
   if(!monthVisible(m)){ui.view='att';return viewAtt();}
   var all=myRegs(),f=ui.cFilter||YEARS[0],list=seesAllMonths()?all.filter(function(c){return c.name.indexOf(f)===0;}):all;
   h+='<div class="stack">';
-  if(seesAllMonths())h+='<nav class="yeartabs" aria-label="Year">'+YEARS.map(function(y){return '<button data-act="cfilter" data-v="'+y+'" aria-pressed="'+(f===y)+'"><span>'+y+'</span></button>';}).join('')+'</nav>';
+  if(seesAllMonths())h+=yearTabs(f,'cfilter');
   if(!list.length)return h+'<section class="empty"><p class="muted">'+(seesAllMonths()?'No '+esc(f)+' classes.':'No subjects are assigned to you yet.')+'</p></section></div>';
   h+='<div class="card">'+monthProgress(list,m)+'</div>';
   var byC={},num=function(a,b){return a.localeCompare(b,undefined,{numeric:true});};
@@ -430,7 +452,8 @@ function saveEntry(){
 /* ---------- exams: the registrar creates an exam (e.g. December Test) and opens it; teachers enter marks per register ---------- */
 function examById(id){return (S.exams||[]).filter(function(x){return x.id===id;})[0]||null;}
 function emOf(cid,eid){return (S.em&&S.em[cid]&&S.em[cid][eid])||null;}
-function examVisible(ex){return !!ex&&(seesAllMonths()||ex.open);}
+/* Teachers see an open exam only when it is for their level: a BS midterm is not shown to Intermediate-only teachers. */
+function examVisible(ex){return !!ex&&(seesAllMonths()||ex.open&&(examRegs(ex).length>0||!myRegs().length));}
 /* Teachers submit marks once: after saving, only the registrar or super admin can change them,
    unless the registrar approved the teacher's change request (then the teacher may resubmit once). */
 /* Settings → "Lock submitted marks" (app_settings.marks_lock, on by default). Off: teachers can change their marks any time the exam is open. */
@@ -696,7 +719,7 @@ function examMissing(mgr){
 }
 /* Teacher: has every subject of theirs (with students) been fully submitted for this exam? */
 function myExamDone(ex){
-  var regs=examRegs().filter(function(c){return c.students.length;});
+  var regs=examRegs(ex).filter(function(c){return c.students.length;});
   return regs.length>0&&regs.every(function(c){return exStatus(c,ex).state==='done';});
 }
 function examBtnLabel(ex,mgr){
@@ -709,20 +732,22 @@ function viewExams(){
   var mgr=isMgr(),h=topbar('Exams',mgr?'Create exams and open them for teachers':'Exams open for marks',false),wait=loadingBody();
   if(wait)return h+wait;
   if(ui.noExams)return h+examMissing(mgr);
-  var list=visibleExams(),regs=examRegs(),F=ui.exf||(ui.exf={name:'',open:true,del:''});
+  var list=visibleExams(),F=ui.exf||(ui.exf={name:'',open:true,del:''}),lv=F.level==='bs'?'bs':'inter';
   h+='<div class="stack">';
   if(mgr&&!ui.noMcr)h+=mcrMgrCard(mcrPending(),'Requests to change submitted marks',true);
   if(mgr)h+=prMgrCard(prPending(),'Papers not on a teacher’s list');
-  if(mgr)h+='<section class="card"><h3>Add an exam</h3><div class="row" style="align-items:flex-end">'+
-    '<label class="lbl" style="flex:2;min-width:180px">Exam name<input class="field" id="exName" maxlength="100" placeholder="December Test" value="'+esc(F.name)+'" autocomplete="off"></label>'+
+  if(mgr)h+='<section class="card"><h3>Add an exam</h3>'+
+    '<div class="lbl">For<div class="seg" role="group" aria-label="Exam is for">'+[['inter','Intermediate (First & Second Year)'],['bs','BS (1st, 3rd, 5th, 7th Semester)']].map(function(o){return '<button type="button" data-act="exlevel" data-v="'+o[0]+'" aria-pressed="'+(lv===o[0])+'">'+o[1]+'</button>';}).join('')+'</div></div>'+
+    '<div class="row" style="align-items:flex-end">'+
+    '<label class="lbl" style="flex:2;min-width:180px">Exam name<input class="field" id="exName" maxlength="100" placeholder="'+(lv==='bs'?'Midterm Exam':'December Test')+'" value="'+esc(F.name)+'" autocomplete="off"></label>'+
     '<label class="lbl" style="flex:0 1 130px">Pass mark %<input class="field mono" id="exPass" type="number" inputmode="decimal" min="0" max="100" step="0.5" value="'+esc(F.pass==null?'33':F.pass)+'"></label>'+
     '<button class="btn primary" data-act="exadd">Add exam</button></div>'+
     '<label class="chk"><input type="checkbox" id="exOpen"'+(F.open?' checked':'')+'><span>Open for teachers straight away</span></label>'+
     '<p class="hint">Each teacher enters the total marks for their own subject when entering marks.</p></section>';
   if(!list.length)return h+'<section class="empty"><h2>'+(mgr?'No exams yet':'No exam is open yet')+'</h2><p class="muted">'+(mgr?'Add the first exam above, for example December Test.':'The registrar opens an exam when its marks are due. It then appears here.')+'</p></section></div>';
   h+='<ul class="classes">'+list.map(function(ex){
-    var armed=F.del===ex.id,n=examEntries(ex.id);
-    return '<li class="card"><button class="tog" data-act="exopen" data-id="'+esc(ex.id)+'"><span><h2 style="margin:0">'+esc(ex.name)+'</h2><span class="hint">Pass mark '+ex.pass+'%'+(seesAllMonths()?' · '+(ex.open?'<b class="done">Open to teachers</b>':'Closed for teachers'):'')+'</span>'+exProgress(regs,ex)+'</span></button>'+
+    var armed=F.del===ex.id,n=examEntries(ex.id),regs=examRegs(ex);
+    return '<li class="card"><button class="tog" data-act="exopen" data-id="'+esc(ex.id)+'"><span><h2 style="margin:0">'+esc(ex.name)+' <span class="chip lvchip'+(exLevel(ex)==='bs'?' bs':'')+'">'+LEVEL_LABEL[exLevel(ex)]+'</span></h2><span class="hint">Pass mark '+ex.pass+'%'+(seesAllMonths()?' · '+(ex.open?'<b class="done">Open to teachers</b>':'Closed for teachers'):'')+'</span>'+exProgress(regs,ex)+'</span></button>'+
       '<div class="row" style="gap:6px;margin-top:10px">'+
       (mgr?'<button class="btn small'+(ex.open?'':' primary')+'" data-act="extog" data-id="'+esc(ex.id)+'">'+(ex.open?'Close for teachers':'Open for teachers')+'</button>':'')+
       '<button class="btn small" data-act="exopen" data-id="'+esc(ex.id)+'">'+examBtnLabel(ex,mgr)+'</button>'+
@@ -745,13 +770,16 @@ function examEntries(eid){var n=0;Object.keys(S.em||{}).forEach(function(cid){if
 function addExam(){
   if(!isMgr())return;var F=ui.exf,name=String(F.name||'').trim().replace(/\s+/g,' ');
   if(!name){toast('Enter the exam name, for example December Test.');var ni=document.getElementById('exName');if(ni)ni.focus();return;}
-  if((S.exams||[]).some(function(x){return x.name.toLowerCase()===name.toLowerCase();})){toast(name+' is already in the list.');return;}
+  var lv=F.level==='bs'?'bs':'inter',lvTxt=LEVEL_LABEL[lv];
+  if((S.exams||[]).some(function(x){return exLevel(x)===lv&&x.name.toLowerCase()===name.toLowerCase();})){toast(lvTxt+' already has '+name+'.');return;}
   var pm=parsePass(F.pass==null?'33':F.pass);if(pm==null){toast('Pass mark must be a number from 0 to 100.');var pi=document.getElementById('exPass');if(pi)pi.focus();return;}
-  var ex={id:newId(),name:name.slice(0,100),pass:pm,open:!!F.open,created:new Date().toISOString()};
+  var ex={id:newId(),name:name.slice(0,100),pass:pm,open:!!F.open,created:new Date().toISOString(),level:lv};
   S.exams=(S.exams||[]).concat([ex]);
-  run(async function(){chk(await sb.from('exams').insert({id:ex.id,name:ex.name,pass_pct:ex.pass,open:ex.open,updated_by:ui.email}));});
-  ui.exf={name:'',pass:F.pass,open:F.open,del:''};render();
-  toast(ex.name+' added'+(ex.open?' and open for teachers.':'. Open it when teachers should enter marks.'));
+  /* level is sent only for BS: Intermediate is the column's default, so this works before bs-semesters.sql too. */
+  var row={id:ex.id,name:ex.name,pass_pct:ex.pass,open:ex.open,updated_by:ui.email};if(lv==='bs')row.level='bs';
+  run(async function(){chk(await sb.from('exams').insert(row));});
+  ui.exf={name:'',pass:F.pass,open:F.open,del:'',level:lv};render();
+  toast(ex.name+' ('+lvTxt+') added'+(ex.open?' and open for teachers.':'. Open it when teachers should enter marks.'));
 }
 function toggleExam(id){
   var ex=examById(id);if(!isMgr()||!ex)return;ex.open=!ex.open;
@@ -769,10 +797,11 @@ function viewExam(){
   if(!wait&&!examVisible(ex)){ui.view='exams';return viewExams();}
   var h=topbar(ex?ex.name:'Exam',ex?(seesAllMonths()?(ex.open?'Open to teachers':'Closed for teachers'):myExamDone(ex)?'All your marks are submitted':'Enter marks for each of your subjects'):'','exback');
   if(wait)return h+wait;
-  var all=examRegs(),f=ui.cFilter||YEARS[0],list=seesAllMonths()?all.filter(function(c){return c.name.indexOf(f)===0;}):all;
+  /* Only the years of this exam's level: semesters for a BS exam, First / Second Year for an Intermediate one. */
+  var all=examRegs(ex),eys=exYears(ex),f=eys.indexOf(ui.cFilter)>=0?ui.cFilter:eys[0],list=seesAllMonths()?all.filter(function(c){return yearOf(c.name)===f;}):all;
   h+='<div class="stack">';
-  if(seesAllMonths())h+='<nav class="yeartabs" aria-label="Year">'+YEARS.map(function(y){return '<button data-act="cfilter" data-v="'+y+'" aria-pressed="'+(f===y)+'"><span>'+y+'</span></button>';}).join('')+'</nav>';
-  if(!list.length)return h+'<section class="empty"><p class="muted">'+(seesAllMonths()?'No '+esc(f)+' classes.':myRegs().length?'Your subjects have no marks. HQ is attendance only.':'No subjects are assigned to you yet.')+'</p></section></div>';
+  if(seesAllMonths())h+=yearTabs(f,'cfilter',null,eys);
+  if(!list.length)return h+'<section class="empty"><p class="muted">'+(seesAllMonths()?'No '+esc(f)+' classes.':myRegs().length?(examRegs().length?'This exam is for '+LEVEL_LABEL[exLevel(ex)]+' classes. None of your subjects is one.':'Your subjects have no marks. HQ is attendance only.'):'No subjects are assigned to you yet.')+'</p></section></div>';
   h+='<div class="card">'+exProgress(list,ex)+(ui.admin?'<div class="row" style="margin-top:10px"><button class="btn primary" data-act="exrep" data-id="'+esc(ex.id)+'">Exam report</button></div>':'')+'</div>';
   if(seesAllMonths()){
     var mode=ui.exMode||'grid';
@@ -797,7 +826,7 @@ function viewExam(){
     return '<section class="cgroup">'+head+'<div class="stack" style="gap:10px">'+secs.map(function(sn){
       return '<div class="card secbox">'+(sn?'<h3 style="margin:0 0 8px">'+esc(sn)+'</h3>':'')+'<ul class="subrows">'+g[sn].sort(function(a,b){return (a.subject||'').localeCompare(b.subject||'');}).map(function(c){
         var tch=currentTeacher(c,todayISO());
-        return '<li><div class="subrow"><button class="subopen" data-act="eeopen" data-cid="'+esc(c.id)+'"><span><b>'+esc(c.subject||'Register')+'</b><br><span class="tline '+(tch?'t-yes':'t-no')+'">'+(tch?esc(teacherLabel(tch)):'No teacher assigned')+'</span></span>'+exChip(c,ex)+'</button></div></li>';
+        return '<li><div class="subrow"><button class="subopen" data-act="eeopen" data-cid="'+esc(c.id)+'"><span><b>'+esc(c.subject||'Register')+'</b></span>'+exChip(c,ex)+'</button><span class="assign">'+exTeachBtn(tch,'No teacher assigned')+'</span></div></li>';
       }).join('')+'</ul></div>';
     }).join('')+'</div></section>';
   }).join('');
@@ -812,7 +841,12 @@ function exSummary(list,ex){
 function exCell(c,ex){
   var s=exStatus(c,ex),tch=currentTeacher(c,todayISO());
   var st=!s.n?'<span class="chip">No students</span>':s.state==='done'?'<span class="chip P">✓ Submitted</span>':s.state==='part'?'<span class="chip L">'+s.filled+'/'+s.n+' entered</span>':'<span class="chip A">Not submitted</span>';
-  return '<button class="gcell" data-act="eeopen" data-cid="'+esc(c.id)+'" title="Open '+esc(c.subject||'register')+'">'+st+'<span class="tline '+(tch?'t-yes':'t-no')+'">'+(tch?esc(teacherLabel(tch)):'No teacher')+'</span></button>';
+  return '<div class="gcell"><button class="gopen" data-act="eeopen" data-cid="'+esc(c.id)+'" title="Open '+esc(c.subject||'register')+'">'+st+'</button>'+exTeachBtn(tch,'No teacher')+'</div>';
+}
+/* A teacher's name on the exam pages: opens "By teacher" showing only that teacher, so all their registers can be reviewed. */
+function exTeachBtn(tch,none){
+  if(!tch)return '<span class="tline t-no">'+esc(none)+'</span>';
+  return '<button type="button" class="tline t-yes tlink" data-act="exteach" data-v="'+esc(tch)+'" title="See all of '+esc(teacherLabel(tch))+'’s registers for this exam">'+esc(teacherLabel(tch))+'</button>';
 }
 function exGrid(list,ex){
   var heads={},order=[];
@@ -820,7 +854,7 @@ function exGrid(list,ex){
     (H.secs[sp.sec]||(H.secs[sp.sec]={}))[subjKey(c.subject)]=c;if(!H.subs.some(function(x){return subjKey(x)===subjKey(c.subject);}))H.subs.push(c.subject||'Register');});
   return sortHeads(order).map(function(hd){
     var H=heads[hd],secs=Object.keys(H.secs).sort(numCmp),regs=[];secs.forEach(function(s){Object.keys(H.secs[s]).forEach(function(k){regs.push(H.secs[s][k]);});});
-    var f=ui.cFilter||YEARS[0],title=hd.indexOf(f+' · ')===0?hd.slice(f.length+3):hd;
+    var f=yearOf(hd),title=hd.indexOf(f+' · ')===0?hd.slice(f.length+3):hd;
     return '<section class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">'+esc(title)+'</h2>'+exProgress(regs,ex)+'</div>'+
       '<div class="tbl-wrap" style="margin-top:10px"><table class="grid"><thead><tr><th>Section</th>'+H.subs.map(function(s){return '<th>'+esc(s)+'</th>';}).join('')+'</tr></thead><tbody>'+
       secs.map(function(sn){return '<tr><th scope="row">'+esc(sn||'—')+'</th>'+H.subs.map(function(s){var c=H.secs[sn][subjKey(s)];return '<td>'+(c?exCell(c,ex):'<span class="muted">—</span>')+'</td>';}).join('')+'</tr>';}).join('')+
@@ -842,8 +876,9 @@ function exByTeacher(list,ex){
     var tq=((t?teacherLabel(t):'No teacher assigned')+' '+t).toLowerCase();
     return '<li class="tq-item" data-tq="'+esc(tq)+'"'+(tqMatch(tq)?'':' hidden')+' style="display:block;padding:12px 14px"><div class="row" style="justify-content:space-between;align-items:baseline;gap:8px 16px;flex-wrap:wrap;margin-bottom:4px"><span><b class="'+(t?'':'short')+'">'+(t?esc(teacherLabel(t)):'No teacher assigned')+'</b>'+(t?' <span class="hint">'+esc(t)+'</span>':'')+'</span>'+
       '<span class="hint tqcounts"><span><b>'+n+'</b> due</span><span class="cnt-done"><b>'+(n-l)+'</b> done</span><span class="cnt-left'+(l?'':' zero')+'"><b>'+l+'</b> left</span></span></div>'+exProgress(by[t].map(function(x){return x.c;}),ex)+
+      (t&&l?waRemind(t,by[t].filter(function(x){return x.s.state!=='done';}),ex):'')+
       '<ul class="subrows" style="margin-top:6px">'+by[t].sort(function(a,b){return numCmp(a.c.name,b.c.name);}).map(function(x){
-        return '<li><div class="subrow"><button class="subopen s-'+x.s.state+'" data-act="eeopen" data-cid="'+esc(x.c.id)+'"><span><b>'+esc(x.c.subject||'Register')+'</b><br><span class="hint">'+esc(secLabel(x.c.name))+'</span></span>'+(x.s.state==='done'?'<span class="chip P">✓ Submitted</span>':x.s.state==='part'?'<span class="chip L">'+x.s.filled+'/'+x.s.n+' entered</span>':'<span class="chip A">Not submitted</span>')+'</button></div></li>';
+        return '<li><div class="subrow"><button class="subopen s-'+x.s.state+'" data-act="eeopen" data-cid="'+esc(x.c.id)+'"><span><b>'+esc(x.c.subject||'Register')+'</b><br><span class="hint">'+esc(secLabel(x.c.name))+'</span></span>'+(x.s.state==='done'?'<span class="chip P">✓ Submitted</span>':x.s.state==='part'?'<span class="chip L">'+x.s.filled+'/'+x.s.n+' entered</span>':'<span class="chip A">Not submitted</span>')+'</button>'+(t&&x.s.state!=='done'?waIcon(t,x,ex):'')+'</div></li>';
       }).join('')+'</ul></li>';
   };
   /* The tiles filter the list: all teachers, only those who have submitted every register, or only those with registers left. */
@@ -855,6 +890,38 @@ function exByTeacher(list,ex){
   return '<label class="tqsearch"><span class="sr-only">Filter by teacher name</span><input class="field" type="search" id="exTQ" value="'+esc(ui.exTQ||'')+'" placeholder="Filter by teacher name or email…" autocomplete="off" spellcheck="false"></label>'+
     '<div class="tally tiles tfilter">'+tile('all','',named(keys),'All teachers',pl(due,'register')+' due<span class="bar tilebar"><i class="P" style="flex:'+fin+'"></i><i class="A" style="flex:'+(due-fin)+'"></i></span>')+tile('done','P',named(done),'Done',fin+' of '+due+' registers')+tile('left','A',named(pend),'Left',pl(due-fin,'register')+' left')+'</div>'+
     (tf==='done'?doneSec:tf==='left'?pendSec:pendSec+(done.length?doneSec:''));
+}
+/* WhatsApp reminder about unsubmitted marks. Opens WhatsApp (app or web) on the registrar's device with the message
+   typed in; the registrar presses Send. Pakistani numbers like 03001234567 become 923001234567 for wa.me. */
+function waNumber(p){
+  var d=String(p||'').trim().replace(/[\s-]/g,'');
+  if(!d)return '';
+  if(d.charAt(0)==='+')d=d.slice(1);else if(d.indexOf('00')===0)d=d.slice(2);else if(d.charAt(0)==='0')d='92'+d.slice(1);
+  return /^[0-9]{8,15}$/.test(d)?d:'';
+}
+function teacherPhone(em){var e=String(em||'').toLowerCase(),r=(ui.tp.list||[]).filter(function(x){return String(x.email||'').toLowerCase()===e;})[0];return r&&r.phone||'';}
+/* The wa.me link for a reminder about some of a teacher's registers (left = [{c,s}] not yet submitted). '' without a phone number. */
+function waHref(t,left,ex){
+  var num=waNumber(teacherPhone(t));if(!num)return '';
+  var st=function(x){return x.s.state==='part'?x.s.filled+' of '+x.s.n+' entered, not submitted':'not submitted';};
+  var body=left.length===1?'Your '+(left[0].c.subject||'')+' marks for '+secLabel(left[0].c.name)+' in '+ex.name+' are '+st(left[0])+'.'
+    :'Your marks for '+ex.name+' are not complete yet:\n'+left.map(function(x){return '• '+(x.c.subject||'Register')+', '+secLabel(x.c.name)+': '+st(x);}).join('\n');
+  var txt='Assalam o Alaikum '+teacherLabel(t)+',\n\n'+body+'\n\nPlease enter and submit them in Hazri Register: '+location.origin+'\n\nRegistrar';
+  return 'https://wa.me/'+num+'?text='+encodeURIComponent(txt);
+}
+var WA_ICON='<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 20.5l1.3-4.2A8.5 8.5 0 1 1 8 19.4z"/><path d="M9 8.6c.2 2.9 2.6 5.5 5.6 6.1l1.2-1.4-2-1-.9.8a5 5 0 0 1-2.3-2.3l.8-.9-1-2z" fill="currentColor" stroke-width="1"/></svg>';
+/* One button for all of a teacher's due registers (shown when more than one is due), or the no-phone note. */
+function waRemind(t,left,ex){
+  var href=waHref(t,left,ex);
+  if(!href)return '<p class="hint noprint" style="margin:6px 0 0">No phone number for this teacher, so no WhatsApp reminder. Add one in <b>Teachers</b>.</p>';
+  if(left.length<2)return '';
+  return '<p class="noprint" style="margin:8px 0 0"><a class="btn wa" href="'+href+'" target="_blank" rel="noopener" title="Opens WhatsApp with one reminder about all '+left.length+' registers to '+esc(teacherLabel(t))+' ('+esc(teacherPhone(t))+'). You press Send.">'+WA_ICON+'<span>WhatsApp about all '+left.length+'</span></a></p>';
+}
+/* WhatsApp icon beside one register that is still due. */
+function waIcon(t,x,ex){
+  var href=waHref(t,[x],ex),what=(x.c.subject||'Register')+', '+secLabel(x.c.name);
+  if(!href)return '<span class="waicon off noprint" title="No phone number for '+esc(teacherLabel(t))+'. Add one in Teachers." role="img" aria-label="WhatsApp not available: no phone number">'+WA_ICON+'</span>';
+  return '<a class="waicon noprint" href="'+href+'" target="_blank" rel="noopener" title="WhatsApp '+esc(teacherLabel(t))+' about '+esc(what)+'" aria-label="Send WhatsApp reminder about '+esc(what)+'">'+WA_ICON+'</a>';
 }
 /* Teacher-name filter on the exam "By teacher" view: every typed word must appear in the teacher's name or email. */
 function tqMatch(hay){var q=String(ui.exTQ||'').trim().toLowerCase();return !q||q.split(/\s+/).every(function(w){return hay.indexOf(w)>=0;});}
@@ -1320,21 +1387,21 @@ function erChart(R,C,r){
 }
 function viewExamReport(){
   var wait=loadingBody();
-  var h=topbar('Exam report','Choose the exam, year and roll number',false);
+  var h=isMgr()?topbar('Results','One student’s report card',false):topbar('Exam report','Choose the exam, year and roll number',false);
   if(wait)return h+wait;
   if(ui.noExams)return h+examMissing(isMgr());
   var exs=(S.exams||[]).slice().reverse();
   if(!exs.length)return h+'<section class="empty"><h2>No exams yet</h2><p class="muted">'+(isMgr()?'Add an exam in Exams, for example December Test. Its reports appear here once teachers enter marks.':'Reports appear here once the registrar adds an exam and teachers enter marks.')+'</p>'+(isMgr()?'<div class="row"><button class="btn primary" data-act="nav" data-v="exams">Go to Exams</button></div>':'')+'</section>';
   var ex=examById(ui.erEx)||exs[0];ui.erEx=ex.id;
-  var E=ui.er||(ui.er={year:YEARS[0],q:'',roll:''});if(YEARS.indexOf(E.year)<0)E.year=YEARS[0];
+  var E=ui.er||(ui.er={year:YEARS[0],q:'',roll:''}),eys=exYears(ex);if(eys.indexOf(E.year)<0)E.year=eys[0];
   var rw=E.roll?rptWait(E.year,E.roll):'';
   var found=E.roll&&!rw?erFind(E.year,E.roll):null;
   /* Exam and year are tabs (a dropdown only when there are many exams); roll number search beside them. */
-  h+='<div class="stack"><section class="card noprint erpick">'+
+  h+='<div class="stack">'+rsModeSeg('exreport')+'<section class="card noprint erpick">'+
     '<div class="erpick-f"><span class="lbl-t" id="erExL">Exam</span>'+(exs.length<=5?
       '<div class="tabs" role="group" aria-labelledby="erExL">'+exs.map(function(x){return '<button type="button" data-act="erex" data-v="'+esc(x.id)+'" aria-pressed="'+(x.id===ex.id)+'">'+esc(x.name)+'</button>';}).join('')+'</div>':
       '<select class="field" id="erEx" aria-labelledby="erExL">'+exs.map(function(x){return '<option value="'+esc(x.id)+'"'+(x.id===ex.id?' selected':'')+'>'+esc(x.name)+'</option>';}).join('')+'</select>')+'</div>'+
-    '<div class="erpick-f"><span class="lbl-t" id="erYrL">Year</span><div class="tabs" role="group" aria-labelledby="erYrL">'+YEARS.map(function(y){return '<button type="button" data-act="eryear" data-v="'+y+'" aria-pressed="'+(E.year===y)+'">'+y+'</button>';}).join('')+'</div></div>'+
+    '<div class="erpick-f"><span class="lbl-t" id="erYrL">Year</span><span aria-labelledby="erYrL">'+yearPills(E.year,'eryear',false,eys)+'</span></div>'+
     '<div class="erpick-f"><label class="lbl-t" for="erQ">Roll number</label><div class="erpick-q"><input class="field mono" id="erQ" value="'+esc(E.q)+'" placeholder="e.g. 401" autocomplete="off" inputmode="numeric">'+
     '<button class="btn primary" data-act="ergo">Show report</button></div></div>'+
     '</section>';
@@ -1392,7 +1459,7 @@ function rsSecs(head){return regsOfR(head).filter(function(c){return !noMarks(c)
 function rsState(){
   var exs=(S.exams||[]).slice().reverse(),R=ui.rs2||(ui.rs2={year:YEARS[0],head:'',sec:null,q:'',f:'all',sort:'roll',edit:null});
   var ex=examById(ui.erEx)||exs[0]||null;if(ex)ui.erEx=ex.id;
-  if(YEARS.indexOf(R.year)<0)R.year=YEARS[0];
+  var eys=exYears(ex);if(eys.indexOf(R.year)<0)R.year=eys[0];
   var heads=rsHeads(R.year);if(heads.indexOf(R.head)<0)R.head=heads[0]||'';
   var secs=R.head?rsSecs(R.head):[];if(secs.indexOf(R.sec)<0)R.sec=secs.length?secs[0]:null;
   return {R:R,ex:ex,exs:exs,heads:heads,secs:secs};
@@ -1416,11 +1483,11 @@ function viewResults(){
   if(ui.noExams)return h+examMissing(true);
   var Z=rsState(),R=Z.R,ex=Z.ex;
   if(!ex)return h+'<section class="empty"><h2>No exams yet</h2><p class="muted">Add an exam in Exams first. Results appear here once marks are entered.</p><div class="row"><button class="btn primary" data-act="nav" data-v="exams">Go to Exams</button></div></section>';
-  h+='<div class="stack"><section class="card noprint erpick">'+
+  h+='<div class="stack">'+rsModeSeg('results')+'<section class="card noprint erpick">'+
     '<div class="erpick-f"><span class="lbl-t" id="rsExL">Exam</span>'+(Z.exs.length<=5?
       '<div class="tabs" role="group" aria-labelledby="rsExL">'+Z.exs.map(function(x){return '<button type="button" data-act="erex" data-v="'+esc(x.id)+'" aria-pressed="'+(x.id===ex.id)+'">'+esc(x.name)+'</button>';}).join('')+'</div>':
       '<select class="field" id="erEx" aria-labelledby="rsExL">'+Z.exs.map(function(x){return '<option value="'+esc(x.id)+'"'+(x.id===ex.id?' selected':'')+'>'+esc(x.name)+'</option>';}).join('')+'</select>')+'</div>'+
-    '<div class="erpick-f"><span class="lbl-t" id="rsYrL">Year</span><div class="tabs" role="group" aria-labelledby="rsYrL">'+YEARS.map(function(y){return '<button type="button" data-act="rsyear" data-v="'+y+'" aria-pressed="'+(R.year===y)+'">'+y+'</button>';}).join('')+'</div></div>'+
+    '<div class="erpick-f"><span class="lbl-t" id="rsYrL">Year</span><span aria-labelledby="rsYrL">'+yearPills(R.year,'rsyear',false,exYears(ex))+'</span></div>'+
     (Z.heads.length?'<div class="erpick-f"><label class="lbl-t" for="rsHead">Class</label><select class="field" id="rsHead">'+Z.heads.map(function(hd){return '<option value="'+esc(hd)+'"'+(hd===R.head?' selected':'')+'>'+esc(secLabel(hd))+'</option>';}).join('')+'</select></div>':'')+
     (Z.secs.length>1||(Z.secs.length===1&&Z.secs[0])?'<div class="erpick-f"><span class="lbl-t" id="rsSecL">Section</span><div class="tabs" role="group" aria-labelledby="rsSecL">'+Z.secs.map(function(s){return '<button type="button" data-act="rssec" data-v="'+esc(s)+'" aria-pressed="'+(s===R.sec)+'">'+esc(s?s.replace(/^Section /,''):'All')+'</button>';}).join('')+'</div></div>':'')+
     '</section>';
@@ -1489,6 +1556,19 @@ function rsSave(){
     toast('Saved: roll '+(st?st.roll:'')+', '+(c.subject||'Register')+' '+markVal(prev.marks[E.sid])+' → '+markVal(p.v)+'.'+(notes.length?' '+notes.map(function(n){return teacherLabel(n.recipient);}).join(' and ')+' will be notified.':''));
   });
 }
+/* Registrar's Results page has two parts: the whole-section sheet and one student's report card (the Exam report view). */
+function rsModeSeg(cur){
+  if(!isMgr())return '';
+  return '<div class="seg noprint" role="group" aria-label="Show">'+[['results','Section sheet'],['exreport','Student report']].map(function(o){return '<button data-act="rsmode" data-v="'+o[0]+'" aria-pressed="'+(cur===o[0])+'">'+o[1]+'</button>';}).join('')+'</div>';
+}
+/* Switching keeps the exam and year; from a student's report it opens that student's section. */
+function rsMode(v){
+  if(v===ui.view)return;
+  var R=ui.rs2||(ui.rs2={year:YEARS[0],head:'',sec:null,q:'',f:'all',sort:'roll',edit:null}),E=ui.er||(ui.er={year:R.year,q:'',roll:''});
+  if(v==='results'){R.year=E.year;if(E.roll&&E.head){R.head=E.head;R.sec=E.sec||'';R.q='';}R.edit=null;}
+  else if(E.year!==R.year){E.year=R.year;E.q='';E.roll='';}
+  goNav(v,true);
+}
 function rsReport(roll){
   var R=ui.rs2;if(!R)return;
   ui.er={year:R.year,q:roll,roll:roll};goNav('exreport',true);
@@ -1520,7 +1600,7 @@ function viewAttReport(){
   var found=A.roll&&!rw?erFind(A.year,A.roll):null,D=found?arData(found.head,found.sec):null;
   if(D&&A.m!=='all'&&D.months.indexOf(A.m)<0)A.m='all';
   h+='<div class="stack"><section class="card noprint">'+
-    '<div class="lbl">Year<div class="seg" role="group" aria-label="Year">'+YEARS.map(function(y){return '<button type="button" data-act="aryear" data-v="'+y+'" aria-pressed="'+(A.year===y)+'">'+y+'</button>';}).join('')+'</div></div>'+
+    '<div class="lbl">Year'+yearPills(A.year,'aryear')+'</div>'+
     '<div class="row" style="align-items:flex-end;margin-top:10px"><label class="lbl" style="flex:1;min-width:160px">Roll number<input class="field mono" id="arQ" value="'+esc(A.q)+'" placeholder="e.g. 1200" autocomplete="off" inputmode="numeric"></label>'+
     (D&&D.months.length?'<label class="lbl" style="flex:1;min-width:160px">Period<select class="field" id="arM"><option value="all">Whole session</option>'+D.months.map(function(m){return '<option value="'+m+'"'+(A.m===m?' selected':'')+'>'+esc(fmtMonth(m))+'</option>';}).join('')+'</select></label>':'')+
     '<button class="btn primary" data-act="argo">Show report</button></div>'+
@@ -1564,7 +1644,7 @@ function arGo(){var A=ui.ar;if(!A)return;ui.rptErr='';var q=String(A.q||'').trim
 /* Excel: a summary sheet plus one sheet per section with each student's marks in every subject. */
 function exportExam(eid){
   var ex=examById(eid);if(!ex)return;var groups={},order=[];
-  classList().forEach(function(c){if(noMarks(c))return;var p=splitName(c.name),k=p.head+'|'+p.sec;if(!groups[k]){groups[k]={head:p.head,sec:p.sec,regs:[]};order.push(k);}groups[k].regs.push(c);});
+  classList().forEach(function(c){if(noMarks(c)||!exFits(c,ex))return;var p=splitName(c.name),k=p.head+'|'+p.sec;if(!groups[k]){groups[k]={head:p.head,sec:p.sec,regs:[]};order.push(k);}groups[k].regs.push(c);});
   if(!order.length){toast('No classes to export.');return;}
   order.sort(function(a,b){return a.localeCompare(b,undefined,{numeric:true});});
   var mine=!ui.admin,by=mine?' · '+teacherLabel(ui.email):''; /* a teacher's file: only their subjects, named after them */
@@ -1767,7 +1847,7 @@ async function loadAll(quiet,onTick){
   var t=onTick||null;
   var res=await Promise.all([fetchAll('classes',['id'],t),fetchAll('students',['id'],t),fetchAll('attendance_days',['class_id','day'],t),fetchAll('class_teachers',['id'],t).catch(function(){return null;}),fetchAll('closed_months',['month'],t).catch(function(){return null;}),fetchAll('programs',['sort_no','name'],t).catch(function(){return null;}),fetchAll('attendance_months',['month'],t).catch(function(){return null;}),fetchAll('monthly_totals',['class_id','month'],t).catch(function(){return null;}),fetchAll('app_settings',['key'],t).catch(function(){return null;}),fetchAll('exams',['created_at'],t).catch(function(){return null;}),fetchAll('exam_marks',['class_id','exam_id'],t).catch(function(){return null;})]);
   ui.noExams=(res[9]===null||res[10]===null);
-  var exams=(res[9]||[]).map(function(r){return {id:r.id,name:r.name,total:r.total_marks||100,pass:r.pass_pct==null?33:+r.pass_pct,open:!!r.open,created:r.created_at||''};}),em={};
+  var exams=(res[9]||[]).map(function(r){return {id:r.id,name:r.name,total:r.total_marks||100,pass:r.pass_pct==null?33:+r.pass_pct,open:!!r.open,created:r.created_at||'',level:r.level==='bs'?'bs':'inter'};}),em={};
   (res[10]||[]).forEach(function(r){(em[r.class_id]||(em[r.class_id]={}))[r.exam_id]={total:r.total||100,marks:r.marks||{},by:r.updated_by||'',at:r.updated_at||''};});
   var next={classes:{},att:{},by:{},closed:{}};
   ui.noSettings=(res[8]===null);
@@ -1776,7 +1856,8 @@ async function loadAll(quiet,onTick){
   ui.noMonthly=(res[6]===null||res[7]===null);next.months={};next.mt={};
   (res[6]||[]).forEach(function(r){next.months[r.month]=!!r.open;});
   (res[7]||[]).forEach(function(r){(next.mt[r.class_id]||(next.mt[r.class_id]={}))[r.month]={delivered:r.delivered||0,att:r.attended||{},by:r.updated_by||'',at:r.updated_at||''};});
-  ui.noPrograms=(res[5]===null);next.programs=(res[5]||[]).map(function(p){return {id:p.id,name:p.name,subjects:p.subjects||[],core:p.core!==false,sort_no:p.sort_no||0};});
+  ui.noPrograms=(res[5]===null);next.programs=(res[5]||[]).map(function(p){return {id:p.id,name:p.name,subjects:p.subjects||[],core:p.core!==false,sort_no:p.sort_no||0,level:p.level==='bs'?'bs':'inter'};});
+  ui.progLevel=!!(res[5]&&res[5].length&&('level' in res[5][0])); /* bs-semesters.sql has run: programs have a level */
   ui.noLocks=(res[4]===null);(res[4]||[]).forEach(function(r){next.closed[r.month]=1;});
   ui.noAssign=(res[3]===null);
   if(res[0].length)ui.canArchive=('archived_at' in res[0][0]);
@@ -2060,7 +2141,7 @@ function monthExportCard(){
   '<div class="row"><label class="lbl" style="flex:1;min-width:160px"><span class="sr">Month</span><select class="field" id="mxSel">'+ms.map(function(m){return '<option value="'+m+'"'+(ui.mx===m?' selected':'')+'>'+esc(fmtMonth(m))+'</option>';}).join('')+'</select></label><button class="btn primary" data-act="mxdo">Download Excel</button></div>'+lockBlock()+'</section>';
 }
 function mxSheetName(head,sec,used){
-  var n=(head.replace(/^First Year · /,'1st ').replace(/^Second Year · /,'2nd ').replace(/ · /g,' ')+(sec?' '+sec.replace(/^Section /,''):'')).replace(/[\[\]:*?\/\\]/g,'').slice(0,31),b=n,i=2;
+  var n=(head.replace(/^First Year · /,'1st ').replace(/^Second Year · /,'2nd ').replace(/^(\d)(st|rd|th) Semester · /,'S$1 ').replace(/ · /g,' ')+(sec?' '+sec.replace(/^Section /,''):'')).replace(/[\[\]:*?\/\\]/g,'').slice(0,31),b=n,i=2;
   while(used[n.toLowerCase()]){var suf=' ('+(i++)+')';n=b.slice(0,31-suf.length)+suf;}
   used[n.toLowerCase()]=1;return n;
 }
@@ -2201,7 +2282,7 @@ function navItems(){
   it.push({v:'exams',label:'Exams',badge:isMgr()?(ui.noMcr?0:mcrPending().length)+(ui.noPr?0:prPending().length):0});
   if(!ui.noNotif&&(!ui.admin||(S.notifs||[]).length))it.push({v:'notifs',label:'Notifications',icon:'bell',badge:unreadNotifs()});
   if(isMgr())it.push({v:'results',label:'Results',icon:'results'});
-  it.push({v:'exreport',label:'Exam report',icon:'report'});
+  if(!isMgr())it.push({v:'exreport',label:'Exam report',icon:'report'}); /* the registrar reaches it inside Results */
   if(!attHidden())it.push({v:'attreport',label:'Attendance report',icon:'attreport'});
   it.push({v:'classes',label:isMgr()||ui.admin?'Classes':'My classes'});
   if(isMgr())it.push({v:'sections',label:'Sections',icon:'sections'});
@@ -2216,6 +2297,7 @@ function navSection(){
   if(v==='admin'||v==='adminclass')return 'admin';
   if(v==='attmonth'||v==='attentry')return 'att';
   if(v==='examentry'&&ui.eeFrom==='results')return 'results';
+  if(v==='exreport'&&isMgr())return 'results';
   if(v==='exam'||v==='examentry')return 'exams';
   if(v==='class'||v==='new'||v==='newsec')return ui.lastTop||'classes';
   if(v==='sections'||v==='sectiondetail')return 'sections';
@@ -2321,9 +2403,9 @@ function viewHome(){
       return '<li><button class="class-card" data-act="attmonth" data-m="'+m+'"><span class="cc-top"><span><span class="cc-name">'+esc(fmtMonth(m))+'</span><br><span class="cc-sub">'+(seesAllMonths()?'All registers':'Your subjects')+'</span></span></span>'+monthProgress(mine,m)+'</button></li>';
     }).join('')+'</ul></section>';
   }
-  var oe=list.length&&!ui.noExams?(S.exams||[]).filter(function(x){return x.open;}):[];
+  var oe=list.length&&!ui.noExams?(S.exams||[]).filter(function(x){return x.open&&examVisible(x);}):[];
   if(oe.length)h+='<section><h2 style="margin-bottom:10px">Exams open for marks</h2><ul class="classes">'+oe.map(function(ex){
-    return '<li><button class="class-card" data-act="exopen" data-id="'+esc(ex.id)+'"><span class="cc-top"><span><span class="cc-name">'+esc(ex.name)+'</span><br><span class="cc-sub">'+(seesAllMonths()?'All registers':'Your subjects')+'</span></span></span>'+exProgress(mine.filter(function(c){return !noMarks(c);}),ex)+'</button></li>';
+    return '<li><button class="class-card" data-act="exopen" data-id="'+esc(ex.id)+'"><span class="cc-top"><span><span class="cc-name">'+esc(ex.name)+'</span><br><span class="cc-sub">'+(seesAllMonths()?'All '+LEVEL_LABEL[exLevel(ex)]+' registers':'Your subjects')+'</span></span></span>'+exProgress(mine.filter(function(c){return !noMarks(c)&&exFits(c,ex);}),ex)+'</button></li>';
   }).join('')+'</ul></section>';
   if(ui.admin&&list.length)h+=distCard();
   return h+'</div><p class="hint signed">Signed in as '+esc(ui.email)+' · <button class="linkbtn" data-act="nav" data-v="password">Change password</button> · <button class="linkbtn" data-act="signout">Sign out</button></p>';
@@ -2362,7 +2444,7 @@ function viewClasses(){
   classDefs().forEach(function(d){if(d.head.indexOf(f+' · ')!==0)return;if(!heads[d.head]){heads[d.head]={};order.push(d.head);(d.subjects||[]).forEach(function(x){heads[d.head][x]=1;});}});
   sortHeads(order);
   var pc=cnt;
-  h+='<nav class="yeartabs" aria-label="Year">'+YEARS.map(function(y){return '<button data-act="cfilter" data-v="'+y+'" aria-pressed="'+(f===y)+'"><span>'+y+'</span><span class="ycount">'+pc[y]+' program'+(pc[y]===1?'':'s')+'</span></button>';}).join('')+'</nav>';
+  h+=yearTabs(f,'cfilter',function(y){return pc[y]+' program'+(pc[y]===1?'':'s');});
   h+='<div class="stack">'+(isMgr()?'<div class="row"><button class="btn primary" data-act="newclass">+ Add class</button></div>':'');
   if(!order.length)return h+'<section class="empty"><p class="muted">'+(f?'No '+esc(f)+' classes yet.':'No classes yet.')+'</p></section>'+'</div>';
   var mgr=isMgr(),E=ui.ce;
@@ -2419,8 +2501,8 @@ function teachChip(n,of){return '<span class="tcount '+(n===of?'t-yes':'t-no')+'
 function regsOf(head,sec){return activeClasses().filter(function(c){var s=splitName(c.name);return s.head===head&&(sec==null||s.sec===sec);});}
 function editHeadForm(E){
   return '<div class="card" style="margin-bottom:10px"><h3>Edit class</h3>'+
-  '<div class="lbl">Year<div class="seg" role="group" aria-label="Year">'+YEARS.map(function(y){return '<button type="button" data-act="ceyear" data-v="'+y+'" aria-pressed="'+(E.year===y)+'">'+y+'</button>';}).join('')+'</div></div>'+
-  '<label class="lbl">Class name<select class="field" id="ceProg">'+progNames().concat(['Other']).map(function(p){return '<option'+(E.prog===p?' selected':'')+'>'+esc(p)+'</option>';}).join('')+'</select></label>'+
+  '<div class="lbl">Year'+yearPills(E.year,'ceyear')+'</div>'+
+  '<label class="lbl">Class name<select class="field" id="ceProg">'+(E.year?progNames(E.year):progNames()).concat(progNames().indexOf(E.prog)>=0&&(E.year?progNames(E.year):progNames()).indexOf(E.prog)<0?[E.prog]:[]).concat(['Other']).map(function(p){return '<option'+(E.prog===p?' selected':'')+'>'+esc(p)+'</option>';}).join('')+'</select></label>'+
   (E.prog==='Other'?'<label class="lbl">Other class name<input class="field" id="ceOther" value="'+esc(E.other)+'" autocomplete="off"></label>':'')+
   (regsOf(E.head).length?'<p class="hint">Renames all '+regsOf(E.head).length+' registers in this class. Students and attendance are kept.</p>':'')+
   (E.msg?'<p class="hint warn" role="alert">'+esc(E.msg)+'</p>':'')+
@@ -2434,7 +2516,7 @@ function saveClassEdit(){
   var E=ui.ce;if(!E)return;
   if(E.kind==='head'){
     var nm=E.prog==='Other'?E.other.trim():E.prog;
-    if(!E.year){E.msg='Choose First Year or Second Year.';return render();}
+    if(!E.year){E.msg='Choose the year or semester.';return render();}
     if(!nm){E.msg='Enter the class name.';return render();}
     var nh=E.year+' · '+nm;
     if(nh!==E.head&&regsOf(nh).length){E.msg=nh+' already exists.';return render();}
@@ -2751,7 +2833,7 @@ function viewQuickAssign(){
     var now=activeClasses().filter(function(c){return currentTeacher(c,t)===pick.email;});
     h+='<p class="hint">'+(now.length?esc(tName(pick))+' teaches '+now.length+' register'+(now.length===1?'':'s')+' now: '+now.map(function(c){return esc(c.name.split(' · ')[0].replace(' Year',''))+' '+esc(regLabel(c));}).join(', ')+'.':esc(tName(pick))+' is not assigned to any register yet.')+'</p>';
   }
-  h+='</section><section class="card"><h3>2. Year</h3><div class="seg" role="group" aria-label="Year">'+YEARS.map(function(y){return '<button type="button" data-act="qayear" data-v="'+y+'" aria-pressed="'+(Q.year===y)+'">'+y+'</button>';}).join('')+'</div></section>';
+  h+='</section><section class="card"><h3>2. Year</h3>'+yearPills(Q.year,'qayear')+'</section>';
   h+='<section class="card"><h3>3. Sections</h3>';
   if(!secs.length)h+='<p class="muted">No '+esc(Q.year)+' classes yet.</p>';
   else{
@@ -3358,7 +3440,7 @@ function viewSections(){
   /* 'N sections · M students' for a program, or for the whole year when hd is empty. */
   function progCount(hd,yr){var n=all.filter(function(s){return hd?s.head===hd:s.head.indexOf(yr)===0;}).length,st=progStu(hd,yr);return n+' section'+(n===1?'':'s')+' · '+st+' student'+(st===1?'':'s');}
 
-  var fYear=S_sec.filterYear==='Second Year'?'Second Year':'First Year',fProg=S_sec.filterProg||'all';
+  var fYear=YEARS.indexOf(S_sec.filterYear)>=0?S_sec.filterYear:YEARS[0],fProg=S_sec.filterProg||'all';
   /* A program left over from the other year is not in this year's list: the dropdown would show
      "All programs" while the page filtered by the old one and found nothing. */
   if(fProg!=='all'&&fProg.indexOf(fYear+' · ')!==0)fProg=S_sec.filterProg='all';
@@ -3369,10 +3451,10 @@ function viewSections(){
   });
 
   h+='<div class="stack">'+dupBlock();
-  h+='<nav class="yeartabs" aria-label="Year">'+['First Year','Second Year'].map(function(y){
-    var ys=all.filter(function(s){return s.head.indexOf(y)===0;}),st=ys.reduce(function(a,s){return a+s.studentsCount;},0);
-    return '<button data-act="secfilteryear" data-v="'+y+'" aria-pressed="'+(fYear===y)+'"><span>'+y+'</span><span class="ycount">'+ys.length+' section'+(ys.length===1?'':'s')+' · '+st+' student'+(st===1?'':'s')+'</span></button>';
-  }).join('')+'</nav>';
+  h+=yearTabs(fYear,'secfilteryear',function(y){
+    var ys=all.filter(function(s){return yearOf(s.head)===y;}),st=ys.reduce(function(a,s){return a+s.studentsCount;},0);
+    return ys.length+' section'+(ys.length===1?'':'s')+' · '+st+' student'+(st===1?'':'s');
+  });
 
   h+='<div class="row" style="justify-content:space-between;align-items:flex-end">'+
     '<label class="lbl" style="flex:1;min-width:200px">Class / Program'+
@@ -3659,7 +3741,7 @@ async function loadTeachers(){
   render();
 }
 /* Extra words a register dropdown entry matches, so "1st"/"2nd" find the year. */
-function regAlias(c){return /^First Year/.test(c.name)?'1st fy':/^Second Year/.test(c.name)?'2nd sy':'';}
+function regAlias(c){return /^First Year/.test(c.name)?'1st fy':/^Second Year/.test(c.name)?'2nd sy':/^\d(st|rd|th) Semester/.test(c.name)?'bs sem s'+c.name.charAt(0):'';}
 function regPicks(regs,free){var t=todayISO();return regs.filter(function(c){return !free||!currentTeacher(c,t);});}
 function tById(id){return (ui.tp.list||[]).filter(function(x){return x.id===id;})[0]||null;}
 /* Put back a teacher removed this session, with the same id, email, designation and order. Their register assignments were kept, since those are stored by email. */
@@ -3861,14 +3943,15 @@ function progUses(name){var n=0,seen={};activeClasses().forEach(function(c){var 
 /* Older rows had "core" (English, Urdu, Islamiat added automatically); they are shown as ordinary subjects
    and saved that way the next time the class name is edited. */
 function progSubs(p){var seen={},list=(p.core?['English','Urdu','Islamiat']:[]).concat(p.subjects||[]);return list.filter(function(x){var k=x.toLowerCase();if(seen[k])return false;seen[k]=1;return true;});}
-function pgBlank(){return {mode:'add',id:'',name:'',subs:[],subIn:'',armed:''};}
+function pgBlank(lv){return {mode:'add',id:'',name:'',subs:[],subIn:'',armed:'',level:lv==='bs'?'bs':'inter'};}
 function viewPrograms(){
   var P=ui.pg||(ui.pg=pgBlank()),h=topbar('Class names','Choose from these when adding a class','progback');
   if(!isMgr())return h+'<p class="muted">Only managers can change class names.</p>';
   if(ui.noPrograms)return h+'<section class="empty"><h2>Class names</h2><p class="muted">Editing class names is not available yet. Add class uses the standard list for now.</p></section>';
   var edit=P.mode==='edit';
   h+='<div class="stack"><section class="card" id="pgForm"><h3>'+(edit?'Edit '+esc(P.orig||P.name):'Add a class name')+'</h3>'+
-    '<label class="lbl">Name<input class="field" id="pgName" value="'+esc(P.name)+'" placeholder="e.g. FSc Pre-Engineering" autocomplete="off"></label>'+
+    (ui.progLevel?'<div class="lbl">For<div class="seg" role="group" aria-label="Class name is for">'+[['inter','Intermediate'],['bs','BS']].map(function(o){return '<button type="button" data-act="pglevel" data-v="'+o[0]+'" aria-pressed="'+(P.level===o[0])+'">'+o[1]+'</button>';}).join('')+'</div></div>':'')+
+    '<label class="lbl">Name<input class="field" id="pgName" value="'+esc(P.name)+'" placeholder="e.g. '+(P.level==='bs'?'BS Sociology':'FSc Pre-Engineering')+'" autocomplete="off"></label>'+
     '<div class="lbl">Subjects'+
       (P.subs.length?'<ul class="picks">'+P.subs.map(function(x,i){return '<li><span>'+esc(x)+'</span><button type="button" data-act="pgsubdel" data-i="'+i+'" aria-label="Remove '+esc(x)+'">×</button></li>';}).join('')+'</ul>':'<p class="hint">No subjects yet.</p>')+
       '<div class="row"><input class="field" id="pgSubIn" style="flex:1;min-width:180px" value="'+esc(P.subIn)+'" placeholder="Type subjects, comma separated: English, Urdu, Physics" autocomplete="off"><button type="button" class="btn" data-act="pgsubadd">Add</button></div></div>'+
@@ -3876,7 +3959,7 @@ function viewPrograms(){
   var list=progList();
   h+='<section><h3 style="margin-bottom:8px">'+list.length+' class name'+(list.length===1?'':'s')+'</h3><ul class="classes">'+list.map(function(p){
     var u=progUses(p.name),armed=P.armed===p.id,cur=edit&&P.id===p.id,subs=progSubs(p);
-    return '<li class="card"'+(cur?' style="outline:2px solid var(--accent, #2443B5)"':'')+'><div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px"><div style="flex:1;min-width:0"><h3 style="margin:0">'+esc(p.name)+'</h3>'+
+    return '<li class="card"'+(cur?' style="outline:2px solid var(--accent, #2443B5)"':'')+'><div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px"><div style="flex:1;min-width:0"><h3 style="margin:0">'+esc(p.name)+(ui.progLevel?' <span class="chip lvchip'+(p.level==='bs'?' bs':'')+'">'+LEVEL_LABEL[p.level==='bs'?'bs':'inter']+'</span>':'')+'</h3>'+
       '<ul class="picks" style="margin:8px 0 4px">'+(subs.length?subs.map(function(x){return '<li style="padding:4px 12px">'+esc(x)+'</li>';}).join(''):'<li style="padding:4px 12px" class="muted">No subjects</li>')+'</ul>'+
       '<span class="hint">'+(u?'Used by '+u+' class'+(u===1?'':'es'):'Not used yet')+'</span></div>'+
       '<div class="row" style="gap:6px"><button class="btn small" data-act="pgedit" data-pid="'+esc(p.id)+'">Edit</button><button class="btn small danger'+(armed?' armed':'')+'" data-act="pgdel" data-pid="'+esc(p.id)+'">'+(armed?'Tap again':'Delete')+'</button></div></div></li>';
@@ -3892,7 +3975,7 @@ function pgAddSubs(){
 }
 function pgEdit(id){
   var p=progList().filter(function(x){return x.id===id;})[0];if(!p)return;
-  ui.pg={mode:'edit',id:p.id,orig:p.name,name:p.name,subs:progSubs(p),subIn:'',armed:''};render();
+  ui.pg={mode:'edit',id:p.id,orig:p.name,name:p.name,subs:progSubs(p),subIn:'',armed:'',level:p.level==='bs'?'bs':'inter'};render();
   var f=document.getElementById('pgForm');if(f)f.scrollIntoView({block:'start'});
 }
 function pgSave(){
@@ -3905,16 +3988,18 @@ function pgSave(){
   var subs=P.subs.slice();
   if(P.mode==='edit'){
     var p=(S.programs||[]).filter(function(x){return x.id===P.id;})[0];if(!p)return;
+    var up={name:n,subjects:subs,core:false};if(ui.progLevel){up.level=P.level;p.level=P.level;}
     p.name=n;p.subjects=subs;p.core=false;
-    run(async function(){chk(await sb.from('programs').update({name:n,subjects:subs,core:false}).eq('id',p.id));});
+    run(async function(){chk(await sb.from('programs').update(up).eq('id',p.id));});
     toast(n+' saved.');
   }else{
-    var np={id:newId(),name:n,subjects:subs,core:false,sort_no:progList().reduce(function(m,x){return Math.max(m,x.sort_no||0);},0)+1};
+    var np={id:newId(),name:n,subjects:subs,core:false,sort_no:progList().reduce(function(m,x){return Math.max(m,x.sort_no||0);},0)+1,level:P.level==='bs'?'bs':'inter'};
     S.programs=(S.programs||[]).concat([np]);
-    run(async function(){chk(await sb.from('programs').insert({id:np.id,name:np.name,subjects:np.subjects,core:false,sort_no:np.sort_no}));});
+    var ins={id:np.id,name:np.name,subjects:np.subjects,core:false,sort_no:np.sort_no};if(ui.progLevel)ins.level=np.level;
+    run(async function(){chk(await sb.from('programs').insert(ins));});
     toast(n+' added.');
   }
-  ui.pg=pgBlank();render();
+  ui.pg=pgBlank(P.level);render();
 }
 function deleteProgram(id){
   var p=(S.programs||[]).filter(function(x){return x.id===id;})[0];if(!p)return;
@@ -3931,9 +4016,9 @@ function viewNew(){
   var nSec=ed?nextSectionCount(d.head):0;
   return topbar(ed?'Edit class':'New class',ed?d.head:'Class name and subjects',true,true)+
   '<div class="card">'+
-  '<div class="lbl">Year<div class="seg" role="group" aria-label="Year">'+YEARS.map(function(y){return '<button type="button" data-act="draftyear" data-v="'+y+'" aria-pressed="'+(d.year===y)+'"'+(busy?' disabled':'')+'>'+y+'</button>';}).join('')+'</div></div>'+
-  '<label class="lbl">Class name<input class="field" id="draftName" list="draftNames" value="'+esc(d.name)+'" placeholder="Type or pick, e.g. FSc Pre-Engineering" autocomplete="off"'+(busy?' disabled':'')+'></label>'+
-  '<datalist id="draftNames">'+progNames().map(function(p){return '<option value="'+esc(p)+'">';}).join('')+'</datalist>'+
+  '<div class="lbl">Year'+yearPills(d.year,'draftyear',busy)+'</div>'+
+  '<label class="lbl">Class name<input class="field" id="draftName" list="draftNames" value="'+esc(d.name)+'" placeholder="Type or pick, e.g. '+(yearLevel(d.year)==='bs'?'BS Sociology':'FSc Pre-Engineering')+'" autocomplete="off"'+(busy?' disabled':'')+'></label>'+
+  '<datalist id="draftNames">'+progNames(d.year).map(function(p){return '<option value="'+esc(p)+'">';}).join('')+'</datalist>'+
   (ed?'<p class="hint" style="margin-top:-4px">Type a new name to rename this class.</p>':'')+
   '<div class="lbl">Subjects'+
     (d.subjects.length?'<ul class="picks">'+d.subjects.map(function(x,i){return '<li><span>'+esc(x)+'</span>'+(busy?'':'<button type="button" data-act="subdel" data-i="'+i+'" aria-label="Remove '+esc(x)+'">×</button>')+'</li>';}).join('')+'</ul>':'<p class="hint">'+(d.name?'No subjects yet. Add one below.':'Pick a class name to fill in its usual subjects, or add them below.')+'</p>')+
@@ -3986,7 +4071,8 @@ async function saveClassPage(d,nh){
     /* A new name typed under Other joins the list of class names, so it can be picked next time. */
     if(d.prog==='Other'&&!ui.noPrograms&&!pgNameTaken(draftProgName(),null)){
       var nso=progList().reduce(function(m,x){return Math.max(m,x.sort_no||0);},0)+1;
-      try{await sb.from('programs').insert({id:newId(),name:draftProgName(),subjects:d.subjects.slice(),core:false,sort_no:nso});}catch(eP){console.error(eP);}
+      var prow={id:newId(),name:draftProgName(),subjects:d.subjects.slice(),core:false,sort_no:nso};if(ui.progLevel)prow.level=yearLevel(d.year);
+      try{await sb.from('programs').insert(prow);}catch(eP){console.error(eP);}
     }
     step('Loading…');
     await loadAll();
@@ -3998,7 +4084,7 @@ async function saveClassPage(d,nh){
 }
 function nextSection(){var used={};ui.draft.sections.forEach(function(s){used[s.name.trim().toUpperCase()]=1;});for(var i=0;i<26;i++){var l=String.fromCharCode(65+i);if(!used[l])return l;}return '';}
 function defaultSubjects(prog,year){
-  var p=progByName(prog),core=['English','Urdu',year==='Second Year'?'Pakistan Studies':'Islamiat'];
+  var p=progByName(prog),core=yearLevel(year)==='bs'?[]:['English','Urdu',year==='Second Year'?'Pakistan Studies':'Islamiat'];
   var out=p&&!p.core?p.subjects.slice():(core).concat(p?p.subjects:[]),seen={};
   return out.filter(function(x){var k=x.toLowerCase();if(seen[k])return false;seen[k]=1;return true;});
 }
@@ -4356,7 +4442,7 @@ function viewAdmin(){
   var held=tot.p+tot.a+tot.l,overall=held?tot.p/held*100:null;
   h+='<div class="stack">';
   h+=monthExportCard();
-  h+='<div class="seg" role="group" aria-label="Year">'+YEARS.map(function(y){var n=rows.filter(function(r){return r.class_name.indexOf(y)===0;}).length;return '<button data-act="admyear" data-v="'+y+'" aria-pressed="'+(yr===y)+'">'+y+' <span class="muted">('+n+')</span></button>';}).join('')+'</div>';
+  h+=yearTabs(yr,'admyear',function(y){return rows.filter(function(r){return yearOf(r.class_name)===y;}).length+' registers';});
   h+='<div class="tally" style="grid-template-columns:repeat(3,1fr)"><div><b>'+shown.length+'</b><small>Classes</small></div><div><b>'+new Set(shown.map(function(r){return tOf(r);})).size+'</b><small>Teachers</small></div><div><b>'+pctText(overall)+'</b><small>Overall</small></div></div>';
   h+='<div class="row"><div class="seg" role="group" aria-label="Group by" style="flex:1;min-width:200px"><button data-act="admgroup" data-v="section" aria-pressed="'+(A.group==='section')+'">By class</button><button data-act="admgroup" data-v="teacher" aria-pressed="'+(A.group==='teacher')+'">By teacher</button></div>'+
     '<label class="lbl" style="flex:1;min-width:200px"><span class="sr">Teacher</span><select class="field" id="admTeacher"><option value="">All teachers</option>'+teachers.map(function(t){return '<option value="'+esc(t)+'"'+(A.teacher===t?' selected':'')+'>'+esc(t)+'</option>';}).join('')+'</select></label></div>';
@@ -4753,7 +4839,7 @@ function syncUrl(push){
 }
 function goNav(nv,push){
   if(!(nv in ROUTES))nv='home';
-  if(nv!=='password'&&!navItems().some(function(n){return n.v===nv;}))nv='home'; /* not on this user's menu (everyone may change their password) */
+  if(nv!=='password'&&!(nv==='exreport'&&isMgr())&&!navItems().some(function(n){return n.v===nv;}))nv='home'; /* not on this user's menu (everyone may change their password) */
   if(nv==='password')ui.pw={cur:'',n1:'',n2:'',msg:'',busy:false};
   ui.eeFrom=null;if(ui.rs2)ui.rs2.edit=null;
   ui.confirm=null;ui.ce=null;ui.cdel='';ui.as=null;ui.ns=null;ui.ta=null;ui.cid=null;ui.admC=null;
@@ -4926,11 +5012,16 @@ document.addEventListener('click',async function(e){
     case 'theme':setTheme(t.getAttribute('data-v'));break;
     case 'shift':setShift(t.getAttribute('data-v'));break;
     case 'exadd':addExam();break;
+    case 'exlevel':if(ui.exf){var nl=t.getAttribute('data-v')==='bs'?'bs':'inter',nm=String(ui.exf.name||'').trim();
+      /* BS: suggest Midterm Exam as the name; switching back clears the suggestion if it was not changed. */
+      if(nl==='bs'&&!nm)ui.exf.name='Midterm Exam';else if(nl==='inter'&&nm==='Midterm Exam')ui.exf.name='';
+      ui.exf.level=nl;render();}break;
     case 'extog':toggleExam(t.getAttribute('data-id'));break;
     case 'exdel':{if(!isMgr())break;var xd=t.getAttribute('data-id');ui.exf=ui.exf||{name:'',open:true,del:''};if(ui.exf.del===xd)deleteExam(xd);else{ui.exf.del=xd;render();}break;}
     case 'exopen':ui.ex=t.getAttribute('data-id');ui.view='exam';ui.cid=null;window.scrollTo(0,0);render();break;
     case 'exback':ui.view='exams';render();break;
     case 'exmode':ui.exMode=t.getAttribute('data-v');render();break;
+    case 'exteach':ui.exMode='teacher';ui.exTF='all';ui.exTQ=t.getAttribute('data-v');window.scrollTo(0,0);render();break;
     case 'extf':ui.exTF=t.getAttribute('data-v');render();break;
     case 'rsyear':ui.rs2.year=t.getAttribute('data-v');ui.rs2.edit=null;render();break;
     case 'rssec':ui.rs2.sec=t.getAttribute('data-v');ui.rs2.edit=null;render();break;
@@ -4939,6 +5030,7 @@ document.addEventListener('click',async function(e){
     case 'rsedit':rsEditStart(t.getAttribute('data-cid'),t.getAttribute('data-sid'));break;
     case 'rssave':rsSave();break;
     case 'rscancel':ui.rs2.edit=null;render();break;
+    case 'rsmode':rsMode(t.getAttribute('data-v'));break;
     case 'rsee':ui.rs2.edit=null;startExamEntry(t.getAttribute('data-cid'),ui.erEx);if(ui.view==='examentry')ui.eeFrom='results';render();break;
     case 'rsrep':rsReport(t.getAttribute('data-r'));break;
     case 'exxl':exportExam(t.getAttribute('data-id'));break; /* teachers get only their own sections and subjects (classList) */
@@ -5001,16 +5093,17 @@ document.addEventListener('click',async function(e){
     case 'pgsubadd':pgAddSubs();break;
     case 'pgsubdel':ui.pg.subs.splice(+t.getAttribute('data-i'),1);render();break;
     case 'pgedit':if(isMgr())pgEdit(t.getAttribute('data-pid'));break;
-    case 'pgcancel':ui.pg=pgBlank();render();break;
+    case 'pgcancel':ui.pg=pgBlank(ui.pg&&ui.pg.level);render();break;
+    case 'pglevel':if(ui.pg){ui.pg.level=t.getAttribute('data-v')==='bs'?'bs':'inter';render();}break;
     case 'pgdel':{if(!isMgr())break;var pid=t.getAttribute('data-pid');if(ui.pg.armed===pid)deleteProgram(pid);else{ui.pg.armed=pid;render();}break;}
     case 'newclass':if(!isMgr()){toast('Only managers can add classes.');break;}ui.draft=blankDraft();if(ui.view==='classes'&&ui.cFilter)ui.draft.year=ui.cFilter;ui.view='new';render();break;
     case 'draftyear':{var dy=ui.draft,ny=t.getAttribute('data-v'),swap={'Islamiat':'Pakistan Studies','Pakistan Studies':'Islamiat'};
-      if(dy.year&&dy.year!==ny)dy.subjects=dy.subjects.map(function(s){return swap[s]||s;});
+      if(dy.year&&dy.year!==ny&&INTER_YEARS.indexOf(dy.year)>=0&&INTER_YEARS.indexOf(ny)>=0)dy.subjects=dy.subjects.map(function(s){return swap[s]||s;});
       dy.year=ny;if(dy.prog&&!dy.subjects.length)dy.subjects=defaultSubjects(dy.prog,ny);render();break;}
     case 'subadd':addSubject();break;
     case 'subdel':ui.draft.subjects.splice(+t.getAttribute('data-i'),1);render();break;
     case 'newnext':case 'createclass':{var dn=ui.draft;if(!dn||dn.busy)break;
-      if(!dn.year){toast('Choose First Year or Second Year first.');break;}
+      if(!dn.year){toast('Choose the year or semester first.');break;}
       if(!draftProgName()){toast('Type the class name first.');var el1=document.getElementById('draftName');if(el1)el1.focus();break;}
       if(draftProgName().indexOf(' · ')>=0){toast('A class name cannot contain " · ".');break;}
       if(dn.subIn.trim())addSubject(true);

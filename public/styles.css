@@ -56,6 +56,11 @@ p{margin:0}
 .btn.danger{color:var(--ai);border-color:var(--ai)}
 .btn.danger.armed{background:var(--af);color:var(--onf);border-color:var(--af)}
 .btn:disabled{opacity:.45;cursor:not-allowed}
+a.btn.wa{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 14px;text-decoration:none;color:#fff;background:#1a8d4a;border-color:#1a8d4a}
+a.btn.wa:hover{filter:brightness(1.08)}
+.waicon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:48px;border-radius:10px;background:#1a8d4a;color:#fff;text-decoration:none}
+a.waicon:hover,a.waicon:focus-visible{filter:brightness(1.12)}
+.waicon.off{background:var(--surface2);color:var(--muted);opacity:.6;cursor:not-allowed}
 .field:disabled{opacity:.5;cursor:not-allowed}
 .btn.busy:disabled{opacity:1;cursor:progress;display:inline-flex;align-items:center;gap:8px}
 .spin{display:inline-block;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite;flex:none}
@@ -314,8 +319,11 @@ tr.ab td.nm{color:var(--muted)}
 /* exam submission grid */
 table.grid th[scope=row]{white-space:nowrap}
 table.grid td{vertical-align:top;padding:6px}
-.gcell{display:grid;gap:4px;justify-items:start;width:100%;min-width:120px;text-align:left;background:none;border:1px solid transparent;border-radius:10px;padding:6px;cursor:pointer;font:inherit;color:inherit}
+.gcell{display:grid;gap:4px;justify-items:start;width:100%;min-width:120px;text-align:left;border:1px solid transparent;border-radius:10px;padding:6px}
 .gcell:hover{border-color:var(--line);background:var(--surface2)}
+.gcell .gopen{background:none;border:0;padding:0;cursor:pointer;font:inherit;color:inherit}
+.tlink{background:none;border:0;padding:2px 0;cursor:pointer;text-align:left;font-family:inherit}
+.tlink:hover,.tlink:focus-visible{text-decoration:underline}
 .gcell .tline{font-size:12px}
 
 /* exam saved result */
@@ -839,3 +847,18 @@ table.marks tr.qeflash td{animation:qeFlash 1.6s ease-out}
 .signin .forgot summary{margin:0 auto}
 .signin .forgot[open]{text-align:center}
 body:has(.signin){padding-block:0}
+/* Year tabs: Intermediate (First / Second Year) and BS (semesters) side by side, each with a small label. */
+.yeargroups{display:flex;flex-wrap:wrap;gap:8px 14px;margin:0 0 14px}
+.ygroup{flex:1 1 240px;min-width:0}
+.ygroup-bs{flex:2 1 440px}
+.ylab{display:block;margin:0 0 4px 2px;font:600 11px var(--font-body);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.yeargroups .yeartabs{margin:0}
+.yeartabs.n1{grid-template-columns:minmax(0,1fr)}
+.yeartabs.n3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.yeartabs.n4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media (max-width:560px){.yeartabs.n4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.yearpills{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.yearpills .tabs-lab{align-self:center;padding:0 6px 0 8px;font:600 11px var(--font-body);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+div.lbl .yearpills{font-size:14px;font-weight:500}
+.chip.lvchip{vertical-align:middle;font-size:11px}
+.chip.lvchip.bs{background:color-mix(in srgb,var(--accent) 14%,var(--surface2));color:var(--accent)}
