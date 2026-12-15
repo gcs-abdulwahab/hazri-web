@@ -90,8 +90,8 @@ var NAMES={P:'Present',A:'Absent',L:'Leave'};
 var S={classes:{},att:{}};
 /* ---------- shift: Morning or Evening, chosen in the menu, remembered on this device (Morning by default) ----------
    Every class's .students shows only the chosen shift's students, so all pages, stats, reports and Excel follow it.
-   allOf(c) is always the whole register: used wherever the full list matters (roll numbers, merging, duplicates)
-   and when saving, so marks and attendance of the other shift are never lost. */
+   allOf(c) is always the whole register: used wherever the full list matters (roll numbers, merging, duplicates).
+   Exam marks are submitted for the visible shift; the other shift stays saved separately. */
 var SHIFT=(function(){try{return localStorage.getItem('gcs-shift')==='Evening'?'Evening':'Morning';}catch(e){return 'Morning';}})();
 var SHIFT_GEN=0;
 function shiftOk(s){return SHIFT==='all'||(s.shift==='Evening'?'Evening':'Morning')===SHIFT;}
@@ -431,11 +431,12 @@ function saveEntry(){
 function examById(id){return (S.exams||[]).filter(function(x){return x.id===id;})[0]||null;}
 function emOf(cid,eid){return (S.em&&S.em[cid]&&S.em[cid][eid])||null;}
 function examVisible(ex){return !!ex&&(seesAllMonths()||ex.open);}
-/* Teachers submit marks once: after saving, only the registrar or super admin can change them,
+/* Teachers submit each shift once: after saving, only the registrar or super admin can change it,
    unless the registrar approved the teacher's change request (then the teacher may resubmit once). */
 /* Settings → "Lock submitted marks" (app_settings.marks_lock, on by default). Off: teachers can change their marks any time the exam is open. */
 function marksLocked(){return S.marksLock!==false;}
-function canEditExam(c,ex){return !!ex&&(isMgr()||(ex.open&&isMine(c)&&(!emOf(c.id,ex.id)||!marksLocked()||mcrApproved(c.id,ex.id))));}
+function shiftHasExamMarks(c,e){return !!(c&&e&&c.students.some(function(st){return e.marks[st.id]!=null&&e.marks[st.id]!=='';}));}
+function canEditExam(c,ex){var e=c&&ex?emOf(c.id,ex.id):null;return !!ex&&(isMgr()||(ex.open&&isMine(c)&&(!shiftHasExamMarks(c,e)||!marksLocked()||mcrApproved(c.id,ex.id))));}
 /* ---------- requests to change submitted marks ---------- */
 function mcrList(cid,eid){return (S.mcr||[]).filter(function(r){return r.class_id===cid&&r.exam_id===eid;});}
 function mcrOpen(cid,eid){return mcrList(cid,eid).filter(function(r){return r.status==='pending'||r.status==='approved';})[0]||null;}
@@ -864,7 +865,7 @@ function exTQApply(){
 }
 function startExamEntry(cid,eid){
   var c=S.classes[cid],ex=examById(eid);if(!c||!examVisible(ex))return;if(noMarks(c)){toast((c.subject||'This subject')+' has no marks; it is attendance only.');return;}var e=emOf(cid,eid),marks={};
-  allOf(c).forEach(function(st){var v=e&&e.marks[st.id];marks[st.id]=v==null?'':String(v);}); /* both shifts: switching shift keeps typed marks */
+  allOf(c).forEach(function(st){var v=e&&e.marks[st.id];marks[st.id]=v==null?'':String(v);}); /* preserve saved values for the other shift */
   ui.ee={cid:cid,eid:eid,total:e?String(e.total):'',marks:marks,dirty:false,warned:false};
   ui.view='examentry';window.scrollTo(0,0);render();
 }
@@ -974,11 +975,11 @@ function viewExamEntry(){
   }else{
     h+='<section class="card noprint"><div class="row" style="align-items:flex-end"><label class="lbl" style="flex:1;min-width:160px">Total marks for '+esc(c.subject||'this subject')+'<input class="field mono" id="eeTotal" type="number" inputmode="numeric" min="1" max="1000" value="'+esc(E.total)+'"></label></div>'+
       '<p class="hint warn" id="eeNeedTotal" role="status"'+(tOk?' hidden':'')+'><b>Enter the total marks first.</b> The marks boxes unlock once the total is filled in.</p>'+
-      (c.students.length===allOf(c).length?'':'<p class="hint"><b>'+esc(shiftWord())+' only:</b> '+c.students.length+' of '+allOf(c).length+' students are shown. Both shifts are saved together, so enter the other shift too (switch it in the menu) before submitting.</p>')+
+      (c.students.length===allOf(c).length?'':'<p class="hint"><b>'+esc(shiftWord())+' only:</b> '+c.students.length+' of '+allOf(c).length+' students are shown. Save this shift now; the other shift can be entered and saved separately.</p>')+
       '<p class="hint">For a student who did not take the test, press Absent (or type A).</p>'+
       '<div class="row"><button class="btn small" data-act="eeabsall" data-eelock'+(tOk?'':' disabled')+'>Mark all blank students absent</button></div>'+
       '<p class="hint" id="eeSum">'+esc(eeSummary(c,E))+'</p>'+
-      (mgr?'':lock?'<p class="hint warn"><b>Check carefully before submitting.</b> Once submitted, you cannot change the marks without the registrar’s approval.</p>':
+      (mgr?'':lock?'<p class="hint warn"><b>Check carefully before submitting.</b> Once this shift is submitted, you cannot change its marks without the registrar’s approval.</p>':
         '<p class="hint">You can change these marks again later, while '+esc(ex.name)+' is open.</p>')+'</section>';
     h+=qeCard(c,E,tOk);
   }
@@ -1092,37 +1093,33 @@ function saveExamEntry(){
   var E=ui.ee,c=E&&S.classes[E.cid],ex=E&&examById(E.eid);if(!c||!canEditExam(c,ex))return;
   var tot=parseInt(E.total,10);
   if(isNaN(tot)||String(tot)!==String(E.total).trim()||tot<1||tot>1000){toast('Enter the total marks (1 to 1000).');var el=document.getElementById('eeTotal');if(el)el.focus();return;}
-  /* Always the whole register (both shifts), so saving never drops the other shift's marks. */
-  var marks={},blank=0,bad='',hidBlank=0;
-  allOf(c).forEach(function(st){var p=parseMark(E.marks[st.id],tot);if(p.blank){blank++;if(!shiftOk(st))hidBlank++;return;}if(p.err){bad=bad||'Roll '+st.roll+': '+(p.err.indexOf('More')===0?'marks are more than the total of '+tot+'.':p.err);return;}marks[st.id]=p.v;});
+  /* Validate and submit only this shift. The database merges it with the other shift's marks. */
+  var marks={},blank=0,bad='';
+  c.students.forEach(function(st){var p=parseMark(E.marks[st.id],tot);if(p.blank){blank++;return;}if(p.err){bad=bad||'Roll '+st.roll+': '+(p.err.indexOf('More')===0?'marks are more than the total of '+tot+'.':p.err);return;}marks[st.id]=p.v;});
   if(bad){toast(bad);return;}
-  /* No one may be left unmarked, whoever saves: every student needs marks or Absent. The blank rows are highlighted. */
-  if(blank&&hidBlank===blank){E.confirm=false;toast(blank+' '+(SHIFT==='Morning'?'evening':'morning')+'-shift student'+(blank===1?' has':'s have')+' no marks yet. Switch the shift in the menu to '+(SHIFT==='Morning'?'Evening':'Morning')+' and enter them too. Your marks here are kept.');render();return;}
+  /* Every student in the selected shift needs marks or Absent before this shift is submitted. */
   if(blank){E.confirm=false;E.showMiss=true;render();toast(blank+' student'+(blank===1?' has':'s have')+' no marks (highlighted). Enter marks or press Absent for every student before '+(isMgr()?'saving':'submitting')+'.');var fb=null;c.students.some(function(st){if(parseMark(E.marks[st.id],tot).blank){fb=document.querySelector('[data-ee="'+st.id+'"]');return true;}});if(fb){fb.scrollIntoView({block:'center'});fb.focus();}return;}
   /* "Tap again" only when submitting locks the marks. */
   if(!isMgr()&&marksLocked()){
     if(!E.confirm){E.confirm=true;render();var sb2=document.querySelector('[data-act="eesave"]');if(sb2)sb2.focus();return;}
   }
   E.confirm=false;
-  var row={total:tot,marks:marks,by:ui.email,at:new Date().toISOString()},cid=c.id,eid=ex.id,mgrSave=isMgr(),had=!!emOf(cid,eid);
-  var redo=!mgrSave&&had&&marksLocked(),freeEdit=!mgrSave&&had&&!marksLocked();
-  var notes=mgrSave?marksChangeNotes(c,ex,emOf(cid,eid),row):[];
+  var cid=c.id,eid=ex.id,mgrSave=isMgr(),prevE=emOf(cid,eid),mergedMarks=Object.assign({},prevE&&prevE.marks||{},marks);
+  var row={total:tot,marks:mergedMarks,by:ui.email,at:new Date().toISOString()},had=shiftHasExamMarks(c,prevE);
+  var redo=!mgrSave&&had&&marksLocked();
+  var notes=mgrSave?marksChangeNotes(c,ex,prevE,row):[];
   /* What this save changes compared with the marks saved before, shown under the preview after saving. */
-  var prevE=emOf(cid,eid),chgSt=prevE?allOf(c).filter(function(st){return eeChanged(E,prevE,st.id);}):[];
+  var chgSt=prevE?c.students.filter(function(st){return eeChanged(E,prevE,st.id);}):[];
   var lastSave=prevE?{at:row.at,n:chgSt.length,tot:String(prevE.total)!==String(tot)?prevE.total+' → '+tot:'',
     shown:chgSt.slice(0,8).map(function(st){return 'Roll '+st.roll+': '+eeShow(eeNorm(eeSavedRaw(prevE,st.id)))+' → '+eeShow(eeNorm(E.marks[st.id]));})}:null;
   /* Wait for the database before telling anyone the marks are saved. If it refuses, nothing changes on screen
      and the typed marks stay in the form so they can be submitted again. */
   if(E.saving)return;E.saving=true;toast('Saving marks…');
-  run(async function(){var rec={class_id:cid,exam_id:eid,total:tot,marks:marks,updated_by:ui.email,updated_at:row.at};
+  run(async function(){var rec={class_id:cid,exam_id:eid,total:tot,marks:mergedMarks,updated_by:ui.email,updated_at:row.at};
     try{
       if(mgrSave)chk(await sb.from('exam_marks').upsert(rec,{onConflict:'class_id,exam_id'}));
-      else if(redo)chk(await sb.rpc('resubmit_marks',{p_class:cid,p_exam:eid,p_total:tot,p_marks:marks}));
-      else if(freeEdit){
-        var ur2=chk(await sb.from('exam_marks').update(rec).eq('class_id',cid).eq('exam_id',eid).select('class_id'));
-        if(!ur2.data||!ur2.data.length)throw {message:'the registrar has locked submitted marks. Ask the registrar to change them'};
-      }
-      else chk(await sb.from('exam_marks').insert(rec));
+      else if(redo)chk(await sb.rpc('resubmit_marks',{p_class:cid,p_exam:eid,p_total:tot,p_marks:mergedMarks}));
+      else chk(await sb.rpc('save_exam_shift_marks',{p_class:cid,p_exam:eid,p_total:tot,p_shift:SHIFT,p_marks:marks}));
     }catch(e){
       E.saving=false;console.error(e);render();
       var dup=!redo&&e&&(e.code==='23505'||/duplicate|row-level security/i.test(e.message||''));
@@ -1137,7 +1134,7 @@ function saveExamEntry(){
     if(notes.length&&!ui.noNotif){try{chk(await sb.from('notifications').insert(notes));}catch(ne){console.error(ne);toast('Marks saved, but the teacher could not be notified.');}}
     if(ui.ee!==E)return;
     render();window.scrollTo(0,0);var rc=document.getElementById('eeResult');if(rc)rc.focus({preventScroll:true});
-    var rr=exResult(c,row,passOf(ex));toast('Saved'+(lastSave?' ('+(lastSave.n?lastSave.n+' mark'+(lastSave.n===1?'':'s')+' changed':'no marks changed')+')':'')+'. '+rr.pass+' passed, '+rr.fail+' failed, '+rr.abs+' absent'+(rr.none?', '+rr.none+' not entered':'')+'.'+(redo?' The marks are locked again and the registrar has been told what changed.':'')+(notes.length?' '+notes.map(function(n){return teacherLabel(n.recipient);}).join(' and ')+' will be notified of '+notes[0].details.changes.length+' change'+(notes[0].details.changes.length===1?'':'s')+'.':''));
+    var rr=exResult(c,row,passOf(ex));toast('Saved '+SHIFT.toLowerCase()+' shift'+(lastSave?' ('+(lastSave.n?lastSave.n+' mark'+(lastSave.n===1?'':'s')+' changed':'no marks changed')+')':'')+'. '+rr.pass+' passed, '+rr.fail+' failed, '+rr.abs+' absent'+(rr.none?', '+rr.none+' not entered':'')+'.'+(redo?' The marks are locked again and the registrar has been told what changed.':'')+(notes.length?' '+notes.map(function(n){return teacherLabel(n.recipient);}).join(' and ')+' will be notified of '+notes[0].details.changes.length+' change'+(notes[0].details.changes.length===1?'':'s')+'.':''));
   });
 }
 /* ---------- notifications: the registrar changed marks a teacher had submitted ---------- */

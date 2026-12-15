@@ -122,6 +122,13 @@ label.chk input{width:20px;height:20px;margin:1px 0 0;flex:none;accent-color:var
 
 .tbl-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
 table{border-collapse:collapse;width:100%;font-size:13px}
+/* Keep live validation text in the % cell from changing the marks table's columns. */
+table.marks{table-layout:fixed;min-width:680px}
+table.marks th:nth-child(1),table.marks td:nth-child(1){width:16%}
+table.marks th:nth-child(2),table.marks td:nth-child(2){width:34%}
+table.marks th:nth-child(3),table.marks td:nth-child(3){width:34%}
+table.marks th:nth-child(4),table.marks td:nth-child(4){width:16%}
+table.marks td:nth-child(4){white-space:normal;overflow-wrap:anywhere}
 th,td{padding:8px 10px;border-top:1px solid var(--line);text-align:center;white-space:nowrap}
 thead th{border-top:0;font:500 11px var(--font-mono);color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
 th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:var(--surface);z-index:1}
